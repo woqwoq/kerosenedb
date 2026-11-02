@@ -1,0 +1,98 @@
+use std::hash::{BuildHasher, Hash};
+
+#[derive(Debug)]
+pub struct HashRingNode<T: Hash> {
+    key: u64,
+    node: T,
+}
+
+impl<T: Hash> HashRingNode<T> {
+    pub fn new(key: u64, value: T) -> Self {
+        Self { key, node: value }
+    }
+}
+
+#[derive(Debug)]
+pub struct HashRing<T: Hash, H: BuildHasher> {
+    ring: Vec<HashRingNode<T>>,
+    pub hasher: H,
+}
+
+impl<T: Hash, H: BuildHasher> HashRing<T, H> {
+    pub fn new(hasher: H) -> Self {
+        Self {
+            ring: Vec::new(),
+            hasher,
+        }
+    }
+
+    pub fn add_node(&mut self, value: T) {
+        let key = self.hasher.hash_one(&value);
+        let new_node = HashRingNode::new(key, value);
+
+        let pos = match self
+            .ring
+            .binary_search_by(|other| new_node.key.cmp(&other.key))
+        {
+            Err(pos) => pos,
+            Ok(pos) => pos,
+        };
+
+        self.ring.insert(pos, new_node);
+    }
+}
+
+#[cfg(test)]
+mod test {
+
+    mod hash_ring_node {
+        use crate::ring::HashRingNode;
+
+        #[test]
+        fn new() {
+            let key = 1u64;
+            let value = String::from("node 1");
+
+            let node = HashRingNode::new(key, &value);
+
+            assert_eq!(node.key, key);
+            assert_eq!(node.node, &value);
+        }
+    }
+
+    mod hash_ring {
+        use std::hash::{BuildHasherDefault, DefaultHasher};
+
+        use crate::ring::HashRing;
+
+        fn get_u32_ring() -> HashRing<u32, BuildHasherDefault<DefaultHasher>> {
+            HashRing::new(BuildHasherDefault::new())
+        }
+
+        #[test]
+        fn new() {
+            let hasher: BuildHasherDefault<DefaultHasher> = BuildHasherDefault::new();
+            let ring: HashRing<u32, BuildHasherDefault<DefaultHasher>> =
+                HashRing::new(hasher.clone());
+
+            assert!(ring.ring.is_empty());
+            assert_eq!(ring.hasher, hasher);
+        }
+
+        #[test]
+        fn add_node() {
+            let entries = 1000u32;
+            let mut ring = get_u32_ring();
+
+            for i in 0..entries {
+                ring.add_node(i);
+            }
+            for i in (entries..entries * 2).rev() {
+                ring.add_node(i);
+            }
+
+            assert_eq!(ring.ring.len(), (entries * 2) as usize);
+            assert!(ring.ring.is_sorted_by(|n1, n2| n1.key >= n2.key));
+        }
+    }
+}

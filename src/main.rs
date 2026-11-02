@@ -1,23 +1,14 @@
-use std::path::PathBuf;
+use std::hash::{BuildHasherDefault, DefaultHasher};
 
-use bitcask::{BitcaskInstance, options::BitcaskOptions};
-use nosql_db::cluster::ShardedDBCluster;
+use nosql_db::ring::HashRing;
 
 fn main() {
-    let dir = PathBuf::from("cluster");
-    let options = BitcaskOptions::default();
+    let mut ring: HashRing<u32, BuildHasherDefault<DefaultHasher>> =
+        HashRing::new(BuildHasherDefault::new());
 
-    let mut cluster: ShardedDBCluster<BitcaskInstance> =
-        ShardedDBCluster::new(&dir, options, 3).unwrap();
-
-    for i in 0..5000u32 {
-        cluster.put(format!("{i}"), format!("{i}")).unwrap();
-    }
-
-    for i in 0..5000u32 {
-        assert_eq!(
-            cluster.get(format!("{i}")).unwrap().unwrap(),
-            Box::from(format!("{i}").as_bytes())
-        );
-    }
+    println!("{ring:?}");
+    ring.add_node(2);
+    println!("{ring:?}");
+    ring.add_node(555);
+    println!("{ring:?}");
 }
