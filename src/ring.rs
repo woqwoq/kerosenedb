@@ -32,13 +32,31 @@ impl<T: Hash, H: BuildHasher> HashRing<T, H> {
 
         let pos = match self
             .ring
-            .binary_search_by(|other| new_node.key.cmp(&other.key))
+            .binary_search_by(|other| other.key.cmp(&new_node.key))
         {
-            Err(pos) => pos,
-            Ok(pos) => pos,
+            Err(pos) | Ok(pos) => pos,
         };
 
         self.ring.insert(pos, new_node);
+    }
+
+    pub fn get_node<K: Hash>(&self, key: K) -> Option<&T> {
+        if self.ring.is_empty() {
+            return None;
+        }
+
+        let key = self.hasher.hash_one(key);
+
+        let pos = match self.ring.binary_search_by(|other| other.key.cmp(&key)) {
+            Err(pos) | Ok(pos) => pos,
+        } % self.ring.len();
+
+        // Not expected
+        if let Some(node) = self.ring.get(pos) {
+            return Some(&node.node);
+        }
+
+        None
     }
 }
 
@@ -92,7 +110,25 @@ mod test {
             }
 
             assert_eq!(ring.ring.len(), (entries * 2) as usize);
-            assert!(ring.ring.is_sorted_by(|n1, n2| n1.key >= n2.key));
+            assert!(ring.ring.is_sorted_by(|n1, n2| n1.key <= n2.key));
+        }
+
+        #[test]
+        fn get() {
+            let entries = 1000u32;
+            let mut ring = get_u32_ring();
+
+            assert!(ring.get_node(0).is_none());
+
+            for i in 0..entries {
+                ring.add_node(i);
+            }
+
+            assert_eq!(ring.ring.len(), entries as usize);
+
+            for i in 0..entries {
+                assert!(ring.get_node(i).is_some());
+            }
         }
     }
 }

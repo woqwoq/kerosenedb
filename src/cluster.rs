@@ -5,15 +5,15 @@ use hashring::HashRing;
 
 const SHARD_SUBDIR_FORMAT: &str = "shard_";
 
-pub struct ShardedDBCluster<DB: KeyValueDatabase> {
-    shards: Vec<DB>,
+pub struct ShardedBDCluster<BD: KeyValueDatabase> {
+    shards: Vec<BD>,
     ring: HashRing<usize>,
 
     dir: PathBuf,
 }
 
-impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
-    pub fn new(dir: &Path, options: DB::Options, n: usize) -> Result<Self, DB::Error> {
+impl<BD: KeyValueDatabase> ShardedBDCluster<BD> {
+    pub fn new(dir: &Path, options: BD::Options, n: usize) -> Result<Self, BD::Error> {
         let mut shards = Vec::new();
         let mut ring = HashRing::new();
         let root_base = dir.to_path_buf();
@@ -32,7 +32,7 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
         })
     }
 
-    pub fn put(&mut self, k: String, v: String) -> Result<(), DB::Error> {
+    pub fn put(&mut self, k: String, v: String) -> Result<(), BD::Error> {
         if let Some(&db_id) = self.ring.get(&k) {
             let db = self.shards.get_mut(db_id);
             db.unwrap().put(k.as_bytes(), v.as_bytes()).unwrap();
@@ -41,7 +41,7 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
         Ok(())
     }
 
-    pub fn get(&self, k: String) -> Result<Option<Box<[u8]>>, DB::Error> {
+    pub fn get(&self, k: String) -> Result<Option<Box<[u8]>>, BD::Error> {
         if let Some(&db_id) = self.ring.get(&k) {
             let db = self.shards.get(db_id);
             return db.unwrap().get(k.as_bytes());
