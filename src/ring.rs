@@ -3,26 +3,26 @@ use std::hash::{BuildHasher, Hash};
 const DEFAULT_VNODES_PER_NODE: usize = 3;
 
 #[derive(Debug)]
-pub struct HashRingNode<T: Hash + Copy> {
+pub struct HashRingNode<T: Hash + Clone> {
     key: u64,
     node: T,
 }
 
-impl<T: Hash + Copy> HashRingNode<T> {
+impl<T: Hash + Clone> HashRingNode<T> {
     pub fn new(key: u64, value: T) -> Self {
         Self { key, node: value }
     }
 }
 
 #[derive(Debug)]
-pub struct HashRing<T: Hash + Copy, H: BuildHasher> {
+pub struct HashRing<T: Hash + Clone, H: BuildHasher> {
     ring: Vec<HashRingNode<T>>,
     hasher: H,
 
     vnodes: usize,
 }
 
-impl<T: Hash + Copy, H: BuildHasher> HashRing<T, H> {
+impl<T: Hash + Clone, H: BuildHasher> HashRing<T, H> {
     pub fn new(hasher: H) -> Self {
         Self {
             ring: Vec::new(),
@@ -32,11 +32,9 @@ impl<T: Hash + Copy, H: BuildHasher> HashRing<T, H> {
     }
 
     pub fn add_node(&mut self, value: T) {
-        let value_hash = self.hasher.hash_one(value);
-
         for i in 0..self.vnodes {
-            let key = self.hasher.hash_one(format!("vnode#{i}{value_hash}"));
-            let new_node = HashRingNode::new(key, value);
+            let key = self.hasher.hash_one((&value, i));
+            let new_node = HashRingNode::new(key, value.clone());
 
             let pos = match self
                 .ring
@@ -146,6 +144,49 @@ mod test {
 
             for i in 0..entries {
                 assert!(ring.get_node(i).is_some());
+            }
+        }
+
+        #[test]
+        fn integration() {
+            type DB = Vec<usize>;
+            struct HashRingTest {
+                ring: HashRing<usize, BuildHasherDefault<DefaultHasher>>,
+                nodes: Vec<DB>,
+            }
+
+            impl HashRingTest {
+                fn add(&mut self, value: usize) {
+                    self.nodes
+                        .get_mut(*self.ring.get_node(value).unwrap())
+                        .unwrap()
+                        .push(value);
+                }
+
+                fn get(&mut self, value: usize) -> &DB {
+                    self.nodes.get(*self.ring.get_node(value).unwrap()).unwrap()
+                }
+            }
+
+            let mut cluster = HashRingTest {
+                ring: HashRing::new(BuildHasherDefault::new()),
+                nodes: Vec::new(),
+            };
+
+            let nodes = 4;
+            for i in 0..nodes {
+                cluster.ring.add_node(i);
+                cluster.nodes.push(DB::new());
+            }
+
+            let entries = 1000u32;
+
+            for i in 0..entries as usize {
+                cluster.add(i);
+            }
+
+            for i in 0..entries as usize {
+                assert!(cluster.get(i).contains(&i));
             }
         }
     }
