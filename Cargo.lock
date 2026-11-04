@@ -76,15 +76,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hashring"
-version = "0.3.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "43bfd649ac5e0f82ae98d547450f1d31af49742be255b5380c61fc8513b9df11"
-dependencies = [
- "siphasher",
-]
-
-[[package]]
 name = "hotpath"
 version = "0.28.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -128,7 +119,6 @@ name = "nosql-db"
 version = "0.1.0"
 dependencies = [
  "bitcask",
- "hashring",
 ]
 
 [[package]]
@@ -198,12 +188,6 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
-
-[[package]]
-name = "siphasher"
-version = "0.3.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "38b58827f4464d87d377d175e90bf58eb00fd8716ff0a62f80356b5e61555d0d"
 
 [[package]]
 name = "smallvec"
