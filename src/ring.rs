@@ -1,15 +1,15 @@
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hash};
 
-const DEFAULT_VNODES_PER_NODE: usize = 3;
+pub const DEFAULT_VNODES_PER_NODE: usize = 3;
 
 // Internal Node Encapsulation
 #[derive(Debug)]
-pub struct HashRingNode<T: Hash + Clone> {
+pub struct HashRingNode<T: Hash + Clone + PartialEq> {
     key: u64,
     node: T,
 }
 
-impl<T: Hash + Clone> HashRingNode<T> {
+impl<T: Hash + Clone + PartialEq> HashRingNode<T> {
     pub fn new(key: u64, value: T) -> Self {
         Self { key, node: value }
     }
@@ -19,14 +19,14 @@ type HashRingDefaultBuildHasher = BuildHasherDefault<DefaultHasher>;
 
 // HashRing Data Structure
 #[derive(Debug)]
-pub struct HashRing<T: Hash + Clone, H = HashRingDefaultBuildHasher> {
+pub struct HashRing<T: Hash + Clone + PartialEq, H = HashRingDefaultBuildHasher> {
     ring: Vec<HashRingNode<T>>,
     hasher: H,
 
     vnodes: usize,
 }
 
-impl<T: Hash + Clone> Default for HashRing<T> {
+impl<T: Hash + Clone + PartialEq> Default for HashRing<T> {
     fn default() -> Self {
         Self {
             ring: Default::default(),
@@ -36,7 +36,7 @@ impl<T: Hash + Clone> Default for HashRing<T> {
     }
 }
 
-impl<T: Hash + Clone, H: BuildHasher> HashRing<T, H> {
+impl<T: Hash + Clone + PartialEq, H: BuildHasher> HashRing<T, H> {
     pub fn new(hasher: H, vnodes: usize) -> Self {
         Self {
             ring: Vec::new(),
@@ -84,6 +84,18 @@ impl<T: Hash + Clone, H: BuildHasher> HashRing<T, H> {
         }
 
         None
+    }
+
+    pub fn len(&self) -> usize {
+        self.ring.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ring.is_empty()
+    }
+
+    pub fn contains(&self, node: &T) -> bool {
+        self.ring.iter().any(|ring_node| ring_node.node == *node)
     }
 }
 

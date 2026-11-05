@@ -40,26 +40,76 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
         })
     }
 
-    pub fn put(&mut self, k: String, v: String) -> Result<(), ClusterError<DB::Error>> {
-        if let Some(&db_id) = self.ring.get_node(&k) {
-            let db = self.shards.get_mut(db_id);
-            db.unwrap()
-                .put(k.as_bytes(), v.as_bytes())
-                .map_err(ClusterError::NodeFailure)?;
+    pub fn put(&mut self, k: &[u8], v: &[u8]) -> Result<(), ClusterError<DB::Error>> {
+        if self.ring.is_empty() {
+            return Err(ClusterError::EmptyCluster);
         }
+
+        let db_id = *self.ring.get_node(k).ok_or(ClusterError::EmptyCluster)?;
+
+        let db = self
+            .shards
+            .get_mut(db_id)
+            .ok_or(ClusterError::RingNotSynchronized)?;
+
+        db.put(k, v).map_err(ClusterError::NodeFailure)?;
 
         Ok(())
     }
 
+    // TODO: Return None instead of Error?
     pub fn get(&self, k: String) -> Result<Option<Box<[u8]>>, ClusterError<DB::Error>> {
-        if let Some(&db_id) = self.ring.get_node(&k) {
-            let db = self.shards.get(db_id);
-            return db
-                .unwrap()
-                .get(k.as_bytes())
-                .map_err(ClusterError::NodeFailure);
+        if self.ring.is_empty() {
+            return Err(ClusterError::EmptyCluster);
         }
 
-        Ok(None)
+        let db_id = *self.ring.get_node(&k).ok_or(ClusterError::EmptyCluster)?;
+
+        let db = self
+            .shards
+            .get(db_id)
+            .ok_or(ClusterError::RingNotSynchronized)?;
+
+        db.get(k.as_bytes()).map_err(ClusterError::NodeFailure)
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use bitcask::{BitcaskInstance, options::BitcaskOptions};
+
+    use crate::{cluster::ShardedDBCluster, ring::DEFAULT_VNODES_PER_NODE};
+
+    #[test]
+    fn new() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = BitcaskOptions::default();
+        let cluster: ShardedDBCluster<BitcaskInstance> =
+            ShardedDBCluster::new(dir.path(), options, 3).unwrap();
+
+        assert_eq!(cluster.ring.len(), 3 * DEFAULT_VNODES_PER_NODE);
+        assert_eq!(cluster.shards.len(), 3);
+        assert_eq!(&cluster.dir, dir.path());
+    }
+
+    #[test]
+    fn put_err_on_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = BitcaskOptions::default();
+        let mut cluster: ShardedDBCluster<BitcaskInstance> =
+            ShardedDBCluster::new(dir.path(), options, 0).unwrap();
+
+        assert!(cluster.put(b"1", b"1").is_err());
+    }
+
+    #[test]
+    fn put_err_on_unsync() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = BitcaskOptions::default();
+        let mut cluster: ShardedDBCluster<BitcaskInstance> =
+            ShardedDBCluster::new(dir.path(), options, 3).unwrap();
+
+        cluster.shards.remove(2);
+        assert!(cluster.put(b"3", b"3").is_err());
     }
 }

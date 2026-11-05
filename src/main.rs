@@ -11,7 +11,9 @@ fn main() {
         ShardedDBCluster::new(&dir, options, 5).unwrap();
 
     for i in 0..10000u32 {
-        cluster.put(format!("{i}"), format!("{i}")).unwrap();
+        cluster
+            .put(format!("{i}").as_bytes(), format!("{i}").as_bytes())
+            .unwrap();
     }
 
     for i in 0..10000u32 {

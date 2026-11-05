@@ -6,3 +6,6 @@ edition = "2024"
 [dependencies]
 bitcask = { git = "https://github.com/woqwoq/bitcask", branch = "master" }
 thiserror = "2.0.21"
+
+[dev-dependencies]
+tempfile = "3.27.0"
