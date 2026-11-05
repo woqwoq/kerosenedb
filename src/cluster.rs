@@ -2,19 +2,23 @@ use std::path::{Path, PathBuf};
 
 use bitcask::db::KeyValueDatabase;
 
-use crate::ring::HashRing;
+use crate::{error::ClusterError, ring::HashRing};
 
 const SHARD_SUBDIR_FORMAT: &str = "shard_";
 
-pub struct ShardedBDCluster<BD: KeyValueDatabase> {
-    shards: Vec<BD>,
+pub struct ShardedDBCluster<DB: KeyValueDatabase> {
+    shards: Vec<DB>,
     ring: HashRing<usize>,
 
     dir: PathBuf,
 }
 
-impl<BD: KeyValueDatabase> ShardedBDCluster<BD> {
-    pub fn new(dir: &Path, options: BD::Options, n: usize) -> Result<Self, BD::Error> {
+impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
+    pub fn new(
+        dir: &Path,
+        options: DB::Options,
+        n: usize,
+    ) -> Result<Self, ClusterError<DB::Error>> {
         let mut shards = Vec::new();
         let mut ring = HashRing::default();
         let root_base = dir.to_path_buf();
@@ -23,7 +27,10 @@ impl<BD: KeyValueDatabase> ShardedBDCluster<BD> {
             let mut path = root_base.clone();
             path.push(format!("{SHARD_SUBDIR_FORMAT}{i}"));
             ring.add_node(i);
-            shards.push(KeyValueDatabase::open(&path, options.clone()).unwrap());
+            shards.push(
+                KeyValueDatabase::open(&path, options.clone())
+                    .map_err(ClusterError::NodeFailure)?,
+            );
         }
 
         Ok(Self {
@@ -33,19 +40,24 @@ impl<BD: KeyValueDatabase> ShardedBDCluster<BD> {
         })
     }
 
-    pub fn put(&mut self, k: String, v: String) -> Result<(), BD::Error> {
+    pub fn put(&mut self, k: String, v: String) -> Result<(), ClusterError<DB::Error>> {
         if let Some(&db_id) = self.ring.get_node(&k) {
             let db = self.shards.get_mut(db_id);
-            db.unwrap().put(k.as_bytes(), v.as_bytes()).unwrap();
+            db.unwrap()
+                .put(k.as_bytes(), v.as_bytes())
+                .map_err(ClusterError::NodeFailure)?;
         }
 
         Ok(())
     }
 
-    pub fn get(&self, k: String) -> Result<Option<Box<[u8]>>, BD::Error> {
+    pub fn get(&self, k: String) -> Result<Option<Box<[u8]>>, ClusterError<DB::Error>> {
         if let Some(&db_id) = self.ring.get_node(&k) {
             let db = self.shards.get(db_id);
-            return db.unwrap().get(k.as_bytes());
+            return db
+                .unwrap()
+                .get(k.as_bytes())
+                .map_err(ClusterError::NodeFailure);
         }
 
         Ok(None)
