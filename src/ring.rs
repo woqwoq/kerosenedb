@@ -1,6 +1,6 @@
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hash};
 
-pub const DEFAULT_VNODES_PER_NODE: usize = 3;
+use crate::options::DEFAULT_VNODES_PER_SHARD;
 
 // Internal Node Encapsulation
 #[derive(Debug)]
@@ -15,23 +15,22 @@ impl<T: Hash + Clone + PartialEq> HashRingNode<T> {
     }
 }
 
-type HashRingDefaultBuildHasher = BuildHasherDefault<DefaultHasher>;
+pub type HashRingDefaultBuildHasher = BuildHasherDefault<DefaultHasher>;
 
 // HashRing Data Structure
 #[derive(Debug)]
 pub struct HashRing<T: Hash + Clone + PartialEq, H = HashRingDefaultBuildHasher> {
+    vnodes: usize,
     ring: Vec<HashRingNode<T>>,
     hasher: H,
-
-    vnodes: usize,
 }
 
 impl<T: Hash + Clone + PartialEq> Default for HashRing<T> {
     fn default() -> Self {
         Self {
+            vnodes: DEFAULT_VNODES_PER_SHARD,
             ring: Default::default(),
             hasher: BuildHasherDefault::new(),
-            vnodes: DEFAULT_VNODES_PER_NODE,
         }
     }
 }
@@ -39,9 +38,9 @@ impl<T: Hash + Clone + PartialEq> Default for HashRing<T> {
 impl<T: Hash + Clone + PartialEq, H: BuildHasher> HashRing<T, H> {
     pub fn new(hasher: H, vnodes: usize) -> Self {
         Self {
+            vnodes,
             ring: Vec::new(),
             hasher,
-            vnodes,
         }
     }
 
@@ -151,7 +150,7 @@ mod test {
     mod hash_ring {
         use std::{collections::HashSet, hash::BuildHasherDefault};
 
-        use crate::ring::{DEFAULT_VNODES_PER_NODE, HashRing};
+        use crate::{options::DEFAULT_VNODES_PER_SHARD, ring::HashRing};
 
         type DB = Vec<u32>;
         struct HashRingTest {
@@ -196,7 +195,7 @@ mod test {
         #[test]
         fn new() {
             let hasher = BuildHasherDefault::new();
-            let ring: HashRing<u32> = HashRing::new(hasher.clone(), DEFAULT_VNODES_PER_NODE);
+            let ring: HashRing<u32> = HashRing::new(hasher.clone(), DEFAULT_VNODES_PER_SHARD);
 
             assert!(ring.ring.is_empty());
             assert_eq!(ring.hasher, hasher);
@@ -216,7 +215,7 @@ mod test {
 
             assert_eq!(
                 ring.ring.len(),
-                DEFAULT_VNODES_PER_NODE * (entries * 2) as usize
+                DEFAULT_VNODES_PER_SHARD * (entries * 2) as usize
             );
             assert!(ring.ring.is_sorted_by(|n1, n2| n1.key <= n2.key));
         }
@@ -232,7 +231,7 @@ mod test {
                 ring.add_node(i);
             }
 
-            assert_eq!(ring.ring.len(), DEFAULT_VNODES_PER_NODE * entries as usize);
+            assert_eq!(ring.ring.len(), DEFAULT_VNODES_PER_SHARD * entries as usize);
 
             for i in 0..entries {
                 assert!(ring.get_node(&i).is_some());

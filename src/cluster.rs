@@ -2,7 +2,11 @@ use std::path::{Path, PathBuf};
 
 use bitcask::db::KeyValueDatabase;
 
-use crate::{error::ClusterError, ring::HashRing};
+use crate::{
+    error::ClusterError,
+    options::ClusterOptions,
+    ring::{HashRing, HashRingDefaultBuildHasher},
+};
 
 const SHARD_SUBDIR_FORMAT: &str = "shard_";
 pub const DEFAULT_SHARD_FACTOR: usize = 3;
@@ -10,26 +14,26 @@ pub const DEFAULT_SHARD_FACTOR: usize = 3;
 pub struct ShardedDBCluster<DB: KeyValueDatabase> {
     shards: Vec<DB>,
     ring: HashRing<usize>,
-
     dir: PathBuf,
+    options: ClusterOptions<DB>,
 }
 
 impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
-    pub fn new(
-        dir: &Path,
-        options: DB::Options,
-        n: usize,
-    ) -> Result<Self, ClusterError<DB::Error>> {
-        let mut shards = Vec::new();
-        let mut ring = HashRing::default();
+    pub fn new(dir: &Path, options: ClusterOptions<DB>) -> Result<Self, ClusterError<DB::Error>> {
         let root_base = dir.to_path_buf();
+        let mut shards = Vec::with_capacity(options.sharding_factor);
+        let mut ring = HashRing::new(
+            HashRingDefaultBuildHasher::default(),
+            options.vnodes_per_shard,
+        );
 
-        for i in 0..n {
+        for i in 0..options.sharding_factor {
             let mut path = root_base.clone();
             path.push(format!("{SHARD_SUBDIR_FORMAT}{i}"));
+
             ring.add_node(i);
             shards.push(
-                KeyValueDatabase::open(&path, options.clone())
+                KeyValueDatabase::open(&path, options.node_options.clone())
                     .map_err(ClusterError::NodeFailure)?,
             );
         }
@@ -38,10 +42,11 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
             shards,
             ring,
             dir: dir.to_path_buf(),
+            options,
         })
     }
 
-    pub fn put(&mut self, k: &[u8], v: &[u8]) -> Result<(), ClusterError<DB::Error>> {
+    pub fn put(&self, k: &[u8], v: &[u8]) -> Result<(), ClusterError<DB::Error>> {
         if self.ring.is_empty() {
             return Err(ClusterError::EmptyCluster);
         }
@@ -50,7 +55,7 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
 
         let db = self
             .shards
-            .get_mut(db_id)
+            .get(db_id)
             .ok_or(ClusterError::RingNotSynchronized)?;
 
         db.put(k, v).map_err(ClusterError::NodeFailure)?;
@@ -77,35 +82,35 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
 
 #[cfg(test)]
 mod test {
-    use bitcask::{BitcaskInstance, options::BitcaskOptions};
+    use bitcask::BitcaskInstance;
 
     use crate::{
-        cluster::{DEFAULT_SHARD_FACTOR, ShardedDBCluster},
+        cluster::ShardedDBCluster,
         error::ClusterError,
-        ring::DEFAULT_VNODES_PER_NODE,
+        options::{ClusterOptions, DEFAULT_SHARDING_FACTOR, DEFAULT_VNODES_PER_SHARD},
     };
 
     #[test]
     fn new() {
         let dir = tempfile::tempdir().unwrap();
-        let options = BitcaskOptions::default();
+        let options = ClusterOptions::default();
         let cluster: ShardedDBCluster<BitcaskInstance> =
-            ShardedDBCluster::new(dir.path(), options, DEFAULT_SHARD_FACTOR).unwrap();
+            ShardedDBCluster::new(dir.path(), options).unwrap();
 
         assert_eq!(
             cluster.ring.len(),
-            DEFAULT_SHARD_FACTOR * DEFAULT_VNODES_PER_NODE
+            DEFAULT_SHARDING_FACTOR * DEFAULT_VNODES_PER_SHARD
         );
-        assert_eq!(cluster.shards.len(), DEFAULT_SHARD_FACTOR);
+        assert_eq!(cluster.shards.len(), DEFAULT_SHARDING_FACTOR);
         assert_eq!(&cluster.dir, dir.path());
     }
 
     #[test]
     fn get_put_err_on_empty() {
         let dir = tempfile::tempdir().unwrap();
-        let options = BitcaskOptions::default();
-        let mut cluster: ShardedDBCluster<BitcaskInstance> =
-            ShardedDBCluster::new(dir.path(), options, 0).unwrap();
+        let options = ClusterOptions::default().sharding_factor(0);
+        let cluster: ShardedDBCluster<BitcaskInstance> =
+            ShardedDBCluster::new(dir.path(), options).unwrap();
 
         assert!(matches!(
             cluster.put(b"1", b"1"),
@@ -118,9 +123,9 @@ mod test {
     #[test]
     fn get_put_err_on_unsync() {
         let dir = tempfile::tempdir().unwrap();
-        let options = BitcaskOptions::default();
+        let options = ClusterOptions::default();
         let mut cluster: ShardedDBCluster<BitcaskInstance> =
-            ShardedDBCluster::new(dir.path(), options, DEFAULT_SHARD_FACTOR).unwrap();
+            ShardedDBCluster::new(dir.path(), options).unwrap();
 
         // Remove second shard to ensure unsync between the hashring state and the actual nodes stored
         cluster.shards.remove(2);
@@ -139,9 +144,9 @@ mod test {
     #[test]
     fn get_put_ok() {
         let dir = tempfile::tempdir().unwrap();
-        let options = BitcaskOptions::default();
-        let mut cluster: ShardedDBCluster<BitcaskInstance> =
-            ShardedDBCluster::new(dir.path(), options, DEFAULT_SHARD_FACTOR).unwrap();
+        let options = ClusterOptions::default();
+        let cluster: ShardedDBCluster<BitcaskInstance> =
+            ShardedDBCluster::new(dir.path(), options).unwrap();
 
         for i in 0..10000u32 {
             assert!(
