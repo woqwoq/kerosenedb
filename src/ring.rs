@@ -67,7 +67,7 @@ impl<T: Hash + Clone + PartialEq, H: BuildHasher> HashRing<T, H> {
         }
     }
 
-    pub fn get_node<K: Hash>(&self, key: K) -> Option<&T> {
+    pub fn get_node<K: Hash>(&self, key: &K) -> Option<&T> {
         if self.ring.is_empty() {
             return None;
         }
@@ -78,12 +78,42 @@ impl<T: Hash + Clone + PartialEq, H: BuildHasher> HashRing<T, H> {
             Err(pos) | Ok(pos) => pos,
         } % self.ring.len();
 
-        // Not expected
         if let Some(node) = self.ring.get(pos) {
             return Some(&node.node);
         }
 
+        // Not expected
         None
+    }
+
+    // When the given nunmber of replicas can't be satisfied we either:
+    // 1. Take mininum of the requested replicas and own size
+    // 2. Error/Return None
+    pub fn get_with_replicas<K: Hash>(&self, key: &K, replica_count: usize) -> Option<Vec<T>> {
+        if self.ring.is_empty() {
+            return None;
+        }
+
+        let replica_count = replica_count.min(self.ring.len() / self.vnodes);
+        let mut replicas: Vec<T> = Vec::new();
+
+        let key = self.hasher.hash_one(key);
+
+        let pos = match self.ring.binary_search_by(|other| other.key.cmp(&key)) {
+            Err(pos) | Ok(pos) => pos,
+        } % self.ring.len();
+
+        let mut i = 0;
+        while replicas.len() < replica_count {
+            if let Some(node) = self.ring.get((pos + i) % self.ring.len())
+                && !replicas.contains(&node.node)
+            {
+                replicas.push(node.node.clone());
+            }
+            i += 1;
+        }
+
+        Some(replicas)
     }
 
     pub fn len(&self) -> usize {
@@ -119,7 +149,7 @@ mod test {
     }
 
     mod hash_ring {
-        use std::hash::BuildHasherDefault;
+        use std::{collections::HashSet, hash::BuildHasherDefault};
 
         use crate::ring::{DEFAULT_VNODES_PER_NODE, HashRing};
 
@@ -130,22 +160,37 @@ mod test {
         }
 
         impl HashRingTest {
-            fn add(&mut self, value: u32) {
+            fn push(&mut self, value: u32) {
                 self.nodes
-                    .get_mut(*self.ring.get_node(value).unwrap() as usize)
+                    .get_mut(*self.ring.get_node(&value).unwrap() as usize)
                     .unwrap()
                     .push(value);
             }
 
-            fn get(&mut self, value: u32) -> &DB {
+            fn push_replicated(&mut self, value: u32, replica_count: usize) {
+                for node in self.ring.get_with_replicas(&value, replica_count).unwrap() {
+                    self.nodes.get_mut(node as usize).unwrap().push(value);
+                }
+            }
+
+            fn get_node_containing(&mut self, value: u32) -> &DB {
                 self.nodes
-                    .get(*self.ring.get_node(value).unwrap() as usize)
+                    .get(*self.ring.get_node(&value).unwrap() as usize)
                     .unwrap()
             }
-        }
 
-        fn get_u32_ring() -> HashRing<u32> {
-            HashRing::default()
+            fn get_node_containing_replicated(
+                &mut self,
+                value: u32,
+                replica_count: usize,
+            ) -> Vec<&DB> {
+                self.ring
+                    .get_with_replicas(&value, replica_count)
+                    .unwrap()
+                    .iter()
+                    .map(|&key| self.nodes.get(key as usize).unwrap())
+                    .collect()
+            }
         }
 
         #[test]
@@ -160,7 +205,7 @@ mod test {
         #[test]
         fn add_node() {
             let entries = 1000u32;
-            let mut ring = get_u32_ring();
+            let mut ring = HashRing::default();
 
             for i in 0..entries {
                 ring.add_node(i);
@@ -179,9 +224,9 @@ mod test {
         #[test]
         fn get() {
             let entries = 1000u32;
-            let mut ring = get_u32_ring();
+            let mut ring = HashRing::default();
 
-            assert!(ring.get_node(0).is_none());
+            assert!(ring.get_node(&0).is_none());
 
             for i in 0..entries {
                 ring.add_node(i);
@@ -190,14 +235,46 @@ mod test {
             assert_eq!(ring.ring.len(), DEFAULT_VNODES_PER_NODE * entries as usize);
 
             for i in 0..entries {
-                assert!(ring.get_node(i).is_some());
+                assert!(ring.get_node(&i).is_some());
+            }
+        }
+
+        #[test]
+        fn get_with_replicas() {
+            let entries = 10u32;
+            let mut ring = HashRing::default();
+
+            for i in 0..entries {
+                ring.add_node(i);
+            }
+
+            for i in 0..entries {
+                let nodes = ring.get_with_replicas(&i, 3).unwrap();
+                let set: HashSet<&u32> = HashSet::from_iter(nodes.iter());
+                assert_eq!(set.len(), 3);
+            }
+        }
+        #[test]
+        fn get_with_replicas_survives_infinite_loop() {
+            let entries = 10u32;
+            let mut ring = HashRing::default();
+
+            for i in 0..entries {
+                ring.add_node(i);
+            }
+
+            for i in 0..entries {
+                let nodes = ring.get_with_replicas(&i, 99).unwrap();
+                println!("{nodes:?}");
+                let set: HashSet<&u32> = HashSet::from_iter(nodes.iter());
+                assert_eq!(set.len(), entries as usize);
             }
         }
 
         #[test]
         fn integration() {
             let mut cluster = HashRingTest {
-                ring: get_u32_ring(),
+                ring: HashRing::default(),
                 nodes: Vec::new(),
             };
 
@@ -210,11 +287,39 @@ mod test {
             let entries = 1000u32;
 
             for i in 0..entries {
-                cluster.add(i);
+                cluster.push(i);
             }
 
             for i in 0..entries {
-                assert!(cluster.get(i).contains(&i));
+                assert!(cluster.get_node_containing(i).contains(&i));
+            }
+        }
+
+        #[test]
+        fn integration_replicated() {
+            let replication_factor = 3usize;
+            let mut cluster = HashRingTest {
+                ring: HashRing::default(),
+                nodes: Vec::new(),
+            };
+
+            let nodes = 5u32;
+            for i in 0..nodes {
+                cluster.ring.add_node(i);
+                cluster.nodes.push(DB::new());
+            }
+
+            let entries = 1000u32;
+
+            for i in 0..entries {
+                cluster.push_replicated(i, replication_factor);
+            }
+
+            for i in 0..entries {
+                cluster
+                    .get_node_containing_replicated(i, replication_factor)
+                    .iter()
+                    .for_each(|&db| assert!(db.contains(&i)));
             }
         }
     }

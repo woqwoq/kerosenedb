@@ -46,7 +46,7 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
             return Err(ClusterError::EmptyCluster);
         }
 
-        let db_id = *self.ring.get_node(k).ok_or(ClusterError::EmptyCluster)?;
+        let db_id = *self.ring.get_node(&k).ok_or(ClusterError::EmptyCluster)?;
 
         let db = self
             .shards
@@ -64,7 +64,7 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
             return Err(ClusterError::EmptyCluster);
         }
 
-        let db_id = *self.ring.get_node(k).ok_or(ClusterError::EmptyCluster)?;
+        let db_id = *self.ring.get_node(&k).ok_or(ClusterError::EmptyCluster)?;
 
         let db = self
             .shards
