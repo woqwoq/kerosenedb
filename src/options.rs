@@ -4,10 +4,43 @@ pub const DEFAULT_SHARDING_FACTOR: usize = 5;
 pub const DEFAULT_REPLICATION_FACTOR: usize = 3;
 pub const DEFAULT_VNODES_PER_SHARD: usize = 3;
 
+pub struct ClusterQuorum {
+    pub n_replicas: usize,
+    pub w_quorum: usize,
+    pub r_quorum: usize,
+}
+
+impl Default for ClusterQuorum {
+    fn default() -> Self {
+        Self {
+            n_replicas: DEFAULT_REPLICATION_FACTOR,
+            w_quorum: (DEFAULT_REPLICATION_FACTOR / 2) + 1,
+            r_quorum: (DEFAULT_REPLICATION_FACTOR / 2) + 1,
+        }
+    }
+}
+
+impl ClusterQuorum {
+    pub fn n_replicas(mut self, new: usize) -> Self {
+        self.n_replicas = new;
+        self
+    }
+
+    pub fn w_quorum(mut self, new: usize) -> Self {
+        self.w_quorum = new;
+        self
+    }
+
+    pub fn r_quorum(mut self, new: usize) -> Self {
+        self.r_quorum = new;
+        self
+    }
+}
+
 pub struct ClusterOptions<DB: KeyValueDatabase> {
     pub sharding_factor: usize,
-    pub replication_factor: usize,
     pub vnodes_per_shard: usize,
+    pub cluster_quorum: ClusterQuorum,
     pub node_options: DB::Options,
 }
 
@@ -15,7 +48,7 @@ impl<DB: KeyValueDatabase> Default for ClusterOptions<DB> {
     fn default() -> Self {
         Self {
             sharding_factor: DEFAULT_SHARDING_FACTOR,
-            replication_factor: DEFAULT_REPLICATION_FACTOR,
+            cluster_quorum: ClusterQuorum::default(),
             vnodes_per_shard: DEFAULT_VNODES_PER_SHARD,
             node_options: DB::Options::default(),
         }
@@ -28,8 +61,8 @@ impl<DB: KeyValueDatabase> ClusterOptions<DB> {
         self
     }
 
-    pub fn replication_factor(mut self, new: usize) -> Self {
-        self.replication_factor = new;
+    pub fn cluster_quorum(mut self, new: ClusterQuorum) -> Self {
+        self.cluster_quorum = new;
         self
     }
 

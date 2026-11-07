@@ -4,13 +4,21 @@ use bitcask::{
     BitcaskInstance,
     options::{BitcaskOptions, KB},
 };
-use nosql_db::{cluster::ShardedDBCluster, options::ClusterOptions};
+use nosql_db::{
+    cluster::ShardedDBCluster,
+    options::{ClusterOptions, ClusterQuorum},
+};
 
 fn main() {
     let dir = PathBuf::from("cluster");
     let options = ClusterOptions::default()
         .sharding_factor(3)
-        .replication_factor(1)
+        .cluster_quorum(
+            ClusterQuorum::default()
+                .n_replicas(2)
+                .w_quorum(1)
+                .r_quorum(1),
+        )
         .vnodes_per_shard(5)
         .node_options(
             BitcaskOptions::default()

@@ -8,4 +8,14 @@ pub enum ClusterError<E> {
     EmptyCluster,
     #[error("the hashring is not synchronized to the node vector")]
     RingNotSynchronized,
+    #[error("unexpected quorum error: {0}")]
+    QuorumError(QuorumError),
+}
+
+#[derive(Error, Debug)]
+pub enum QuorumError {
+    #[error("a stated quorum hasn't been satisfied while performing a write operation")]
+    WriteQuorumUnsatisfied,
+    #[error("a stated quorum hasn't been satisfied while performing a read operation")]
+    ReadQuorumUnsatisfied,
 }

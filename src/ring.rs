@@ -88,7 +88,7 @@ impl<T: Hash + Clone + PartialEq, H: BuildHasher> HashRing<T, H> {
     // When the given nunmber of replicas can't be satisfied we either:
     // 1. Take mininum of the requested replicas and own size
     // 2. Error/Return None
-    pub fn get_with_replicas<K: Hash>(&self, key: &K, replica_count: usize) -> Option<Vec<T>> {
+    pub fn get_node_replicated<K: Hash>(&self, key: &K, replica_count: usize) -> Option<Vec<T>> {
         if self.ring.is_empty() {
             return None;
         }
@@ -167,7 +167,11 @@ mod test {
             }
 
             fn push_replicated(&mut self, value: u32, replica_count: usize) {
-                for node in self.ring.get_with_replicas(&value, replica_count).unwrap() {
+                for node in self
+                    .ring
+                    .get_node_replicated(&value, replica_count)
+                    .unwrap()
+                {
                     self.nodes.get_mut(node as usize).unwrap().push(value);
                 }
             }
@@ -184,7 +188,7 @@ mod test {
                 replica_count: usize,
             ) -> Vec<&DB> {
                 self.ring
-                    .get_with_replicas(&value, replica_count)
+                    .get_node_replicated(&value, replica_count)
                     .unwrap()
                     .iter()
                     .map(|&key| self.nodes.get(key as usize).unwrap())
@@ -248,7 +252,7 @@ mod test {
             }
 
             for i in 0..entries {
-                let nodes = ring.get_with_replicas(&i, 3).unwrap();
+                let nodes = ring.get_node_replicated(&i, 3).unwrap();
                 let set: HashSet<&u32> = HashSet::from_iter(nodes.iter());
                 assert_eq!(set.len(), 3);
             }
@@ -263,7 +267,7 @@ mod test {
             }
 
             for i in 0..entries {
-                let nodes = ring.get_with_replicas(&i, 99).unwrap();
+                let nodes = ring.get_node_replicated(&i, 99).unwrap();
                 println!("{nodes:?}");
                 let set: HashSet<&u32> = HashSet::from_iter(nodes.iter());
                 assert_eq!(set.len(), entries as usize);
