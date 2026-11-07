@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use bitcask::db::KeyValueDatabase;
 
 use crate::{
-    error::ClusterError,
+    error::{ClusterError, QuorumError},
     options::ClusterOptions,
     ring::{HashRing, HashRingDefaultBuildHasher},
 };
@@ -61,6 +61,45 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
         db.put(k, v).map_err(ClusterError::NodeFailure)?;
 
         Ok(())
+    }
+
+    pub fn put_replicated(&self, k: &[u8], v: &[u8]) -> Result<(), ClusterError<DB::Error>> {
+        if self.ring.is_empty() {
+            return Err(ClusterError::EmptyCluster);
+        }
+
+        // Ask HashRing what nodes will house the new KV pair: First node as per the hashed key and
+        // n clockwise-next replicas
+        let db_ids = self
+            .ring
+            .get_node_replicated(&k, self.options.cluster_quorum.n_replicas)
+            .ok_or(ClusterError::EmptyCluster)?;
+
+        // Perform the operation for every node and count acks
+        // TODO: add proper handling for a node that failed
+        let mut failures: Vec<DB::Error> = Vec::new();
+        for db_id in db_ids {
+            let db = self
+                .shards
+                .get(db_id)
+                .ok_or(ClusterError::RingNotSynchronized)?;
+
+            match db.put(k, v) {
+                Ok(()) => {}
+                Err(e) => failures.push(e),
+            };
+        }
+
+        // Tolerate failures as long as quorum is satisfied
+        if self.options.cluster_quorum.n_replicas - failures.len()
+            >= self.options.cluster_quorum.w_quorum
+        {
+            return Ok(());
+        }
+
+        Err(ClusterError::QuorumError(
+            QuorumError::WriteQuorumUnsatisfied,
+        ))
     }
 
     // TODO: Return None instead of Error?
