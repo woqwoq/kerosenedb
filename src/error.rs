@@ -1,3 +1,5 @@
+use std::array::TryFromSliceError;
+
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -14,6 +16,8 @@ pub enum ClusterError<E> {
     InvalidShardCount,
     #[error("unexpected quorum error: {0}")]
     QuorumError(QuorumError),
+    #[error("unexpected error while decoding/encoding the envelope: {0}")]
+    ClusterDataEnvelopeError(#[from] ClusterDataEnvelopeError),
 }
 
 #[derive(Error, Debug)]
@@ -22,4 +26,12 @@ pub enum QuorumError {
     WriteQuorumUnsatisfied,
     #[error("a stated quorum hasn't been satisfied while performing a read operation")]
     ReadQuorumUnsatisfied,
+}
+
+#[derive(Error, Debug)]
+pub enum ClusterDataEnvelopeError {
+    #[error("unexpected failure during a conversion of cluster data envelope: {0}")]
+    Conversion(#[from] TryFromSliceError),
+    #[error("unsufficient size of the data evenlope")]
+    UndersizedEnvelope,
 }
