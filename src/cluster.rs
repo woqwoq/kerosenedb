@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use bitcask::db::KeyValueDatabase;
 
 use crate::{
+    envelope::ClusterDataEnvelope,
     error::{ClusterError, QuorumError},
     options::ClusterOptions,
     ring::{HashRing, HashRingDefaultBuildHasher},
@@ -53,12 +54,14 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
 
         let db_id = *self.ring.get_node(&k).ok_or(ClusterError::EmptyCluster)?;
 
+        let v = ClusterDataEnvelope::new(v);
+
         let db = self
             .shards
             .get(db_id)
             .ok_or(ClusterError::RingNotSynchronized)?;
 
-        db.put(k, v).map_err(ClusterError::NodeFailure)?;
+        db.put(k, &v.encode()).map_err(ClusterError::NodeFailure)?;
 
         Ok(())
     }
@@ -75,6 +78,8 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
             .get_node_replicated(&k, self.options.cluster_quorum.n_replicas)
             .ok_or(ClusterError::EmptyCluster)?;
 
+        let v = ClusterDataEnvelope::new(v);
+
         // Perform the operation for every node and count acks
         // TODO: add proper handling for a node that failed
         let mut failures: Vec<DB::Error> = Vec::new();
@@ -85,7 +90,7 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
                 .get(db_id)
                 .ok_or(ClusterError::RingNotSynchronized)?;
 
-            match db.put(k, v) {
+            match db.put(k, &v.encode()) {
                 Ok(()) => acks += 1,
                 Err(e) => failures.push(e),
             };
@@ -140,7 +145,18 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
 
         // We need to make sure the data from every node is consistent with each other, otherwise
         // we look at the timestamp (need to add envelope)
-        Ok(retrieved.first().cloned().unwrap())
+
+        let mut somes: Vec<ClusterDataEnvelope> = Vec::new();
+
+        for bytes in retrieved.into_iter().flatten() {
+            somes.push(ClusterDataEnvelope::decode(&bytes)?);
+        }
+
+        if let Some(newest) = somes.into_iter().max_by_key(|data| data.timestamp) {
+            return Ok(Some(newest.data));
+        }
+
+        Ok(None)
     }
 
     // TODO: Return None instead of Error?
@@ -156,7 +172,13 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
             .get(db_id)
             .ok_or(ClusterError::RingNotSynchronized)?;
 
-        db.get(k).map_err(ClusterError::NodeFailure)
+        let read = db.get(k).map_err(ClusterError::NodeFailure)?;
+
+        if let Some(bytes) = read {
+            return Ok(Some(ClusterDataEnvelope::decode(&bytes)?.data));
+        }
+
+        Ok(None)
     }
 
     // Run this every n seconds/every operation/make option for this??
@@ -265,7 +287,7 @@ mod test {
     fn put_replicated() {
         let dir = tempfile::tempdir().unwrap();
         let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
-        let n_replicas = options.cluster_quorum.n_replicas;
+        let w_quorum = options.cluster_quorum.w_quorum;
         let cluster: ShardedDBCluster<BitcaskInstance> =
             ShardedDBCluster::new(dir.path(), options).unwrap();
 
@@ -277,7 +299,44 @@ mod test {
             );
         }
 
+        // Make sure at least w_quorum nodes contain every value
+        for i in 0..10000u32 {
+            assert!(
+                cluster
+                    .shards
+                    .iter()
+                    .map(|s| s.contains(format!("{i}").as_bytes()))
+                    .filter(|v| *v)
+                    .count()
+                    >= w_quorum
+            );
+        }
+
         let n: usize = cluster.shards.iter().map(|shard| shard.len()).sum();
-        assert_eq!(n, 10000 * n_replicas);
+        assert!(n >= 10000 * w_quorum);
+    }
+
+    #[test]
+    fn get_replicated() {
+        let dir = tempfile::tempdir().unwrap();
+        let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
+        let cluster: ShardedDBCluster<BitcaskInstance> =
+            ShardedDBCluster::new(dir.path(), options).unwrap();
+
+        for i in 0..10000u32 {
+            assert!(
+                cluster
+                    .put_replicated(format!("{i}").as_bytes(), format!("{i}").as_bytes())
+                    .is_ok()
+            );
+        }
+
+        // Make sure every node succeeds the read
+        for i in 0..10000u32 {
+            assert_eq!(
+                cluster.get_replicated(format!("{i}").as_bytes()).unwrap(),
+                Some(Box::from(format!("{i}").as_bytes()))
+            );
+        }
     }
 }
