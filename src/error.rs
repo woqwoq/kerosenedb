@@ -8,6 +8,10 @@ pub enum ClusterError<E> {
     EmptyCluster,
     #[error("the hashring is not synchronized to the node vector")]
     RingNotSynchronized,
+    #[error(
+        "the shard count is not equal to what options declare. likely, one of the nodes is dead."
+    )]
+    InvalidShardCount,
     #[error("unexpected quorum error: {0}")]
     QuorumError(QuorumError),
 }

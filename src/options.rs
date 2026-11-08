@@ -4,6 +4,7 @@ pub const DEFAULT_SHARDING_FACTOR: usize = 5;
 pub const DEFAULT_REPLICATION_FACTOR: usize = 3;
 pub const DEFAULT_VNODES_PER_SHARD: usize = 3;
 
+#[derive(Clone)]
 pub struct ClusterQuorum {
     pub n_replicas: usize,
     pub w_quorum: usize,
@@ -51,6 +52,17 @@ impl<DB: KeyValueDatabase> Default for ClusterOptions<DB> {
             cluster_quorum: ClusterQuorum::default(),
             vnodes_per_shard: DEFAULT_VNODES_PER_SHARD,
             node_options: DB::Options::default(),
+        }
+    }
+}
+
+impl<DB: KeyValueDatabase> Clone for ClusterOptions<DB> {
+    fn clone(&self) -> Self {
+        Self {
+            sharding_factor: self.sharding_factor,
+            vnodes_per_shard: self.vnodes_per_shard,
+            cluster_quorum: self.cluster_quorum.clone(),
+            node_options: self.node_options.clone(),
         }
     }
 }

@@ -78,6 +78,7 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
         // Perform the operation for every node and count acks
         // TODO: add proper handling for a node that failed
         let mut failures: Vec<DB::Error> = Vec::new();
+        let mut acks = 0usize;
         for db_id in db_ids {
             let db = self
                 .shards
@@ -85,21 +86,61 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
                 .ok_or(ClusterError::RingNotSynchronized)?;
 
             match db.put(k, v) {
-                Ok(()) => {}
+                Ok(()) => acks += 1,
                 Err(e) => failures.push(e),
             };
         }
 
         // Tolerate failures as long as quorum is satisfied
-        if self.options.cluster_quorum.n_replicas - failures.len()
-            >= self.options.cluster_quorum.w_quorum
-        {
-            return Ok(());
+        if acks < self.options.cluster_quorum.w_quorum {
+            return Err(ClusterError::QuorumError(
+                QuorumError::WriteQuorumUnsatisfied,
+            ));
         }
 
-        Err(ClusterError::QuorumError(
-            QuorumError::WriteQuorumUnsatisfied,
-        ))
+        Ok(())
+    }
+
+    // TODO: Return None instead of Error?
+    pub fn get_replicated(&self, k: &[u8]) -> Result<Option<Box<[u8]>>, ClusterError<DB::Error>> {
+        if self.ring.is_empty() {
+            return Err(ClusterError::EmptyCluster);
+        }
+
+        // Ask HashRing what nodes will house the new KV pair: First node as per the hashed key and
+        // n clockwise-next replicas
+        let db_ids = self
+            .ring
+            .get_node_replicated(&k, self.options.cluster_quorum.n_replicas)
+            .ok_or(ClusterError::EmptyCluster)?;
+
+        // Perform the operation for every node and count acks
+        // TODO: add proper handling for a node that failed
+        let mut failures: Vec<DB::Error> = Vec::new();
+        let mut retrieved: Vec<Option<Box<[u8]>>> = Vec::new();
+
+        for db_id in db_ids {
+            let db = self
+                .shards
+                .get(db_id)
+                .ok_or(ClusterError::RingNotSynchronized)?;
+
+            match db.get(k) {
+                Ok(v) => retrieved.push(v),
+                Err(e) => failures.push(e),
+            };
+        }
+
+        // Tolerate failures as long as quorum is satisfied
+        if retrieved.len() < self.options.cluster_quorum.r_quorum {
+            return Err(ClusterError::QuorumError(
+                QuorumError::ReadQuorumUnsatisfied,
+            ));
+        }
+
+        // We need to make sure the data from every node is consistent with each other, otherwise
+        // we look at the timestamp (need to add envelope)
+        Ok(retrieved.first().cloned().unwrap())
     }
 
     // TODO: Return None instead of Error?
@@ -117,11 +158,28 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
 
         db.get(k).map_err(ClusterError::NodeFailure)
     }
+
+    // Run this every n seconds/every operation/make option for this??
+    fn verify_cluster_healthy(&self) -> Result<(), ClusterError<DB::Error>> {
+        if self.options.sharding_factor != self.ring.len() / self.options.vnodes_per_shard {
+            return Err(ClusterError::RingNotSynchronized);
+        }
+
+        if self.options.sharding_factor != self.shards.len() {
+            return Err(ClusterError::InvalidShardCount);
+        }
+
+        // Ping every shard and see if we get a response
+        // Temporary placeholder, to be removed when transport layer is added
+        self.shards.iter().map(|s| s.len()).sum::<usize>();
+
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod test {
-    use bitcask::BitcaskInstance;
+    use bitcask::{BitcaskInstance, KeyValueDatabase};
 
     use crate::{
         cluster::ShardedDBCluster,
@@ -201,5 +259,25 @@ mod test {
                 Some(Box::from(format!("{i}").as_bytes())),
             );
         }
+    }
+
+    #[test]
+    fn put_replicated() {
+        let dir = tempfile::tempdir().unwrap();
+        let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
+        let n_replicas = options.cluster_quorum.n_replicas;
+        let cluster: ShardedDBCluster<BitcaskInstance> =
+            ShardedDBCluster::new(dir.path(), options).unwrap();
+
+        for i in 0..10000u32 {
+            assert!(
+                cluster
+                    .put_replicated(format!("{i}").as_bytes(), format!("{i}").as_bytes())
+                    .is_ok()
+            );
+        }
+
+        let n: usize = cluster.shards.iter().map(|shard| shard.len()).sum();
+        assert_eq!(n, 10000 * n_replicas);
     }
 }
