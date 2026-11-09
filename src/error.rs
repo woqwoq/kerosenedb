@@ -33,5 +33,5 @@ pub enum ClusterDataEnvelopeError {
     #[error("unexpected failure during a conversion of cluster data envelope: {0}")]
     Conversion(#[from] TryFromSliceError),
     #[error("unsufficient size of the data evenlope")]
-    UndersizedEnvelope,
+    UndersizedEnvelopeHeader,
 }

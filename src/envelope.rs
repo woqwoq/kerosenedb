@@ -38,7 +38,7 @@ impl ClusterDataEnvelopeHeader {
 
     pub fn decode(bytes: &[u8]) -> Result<Self, ClusterDataEnvelopeError> {
         if bytes.len() < DATA_ENVELOPE_HEADER_SIZE_BYTES {
-            return Err(ClusterDataEnvelopeError::UndersizedEnvelope);
+            return Err(ClusterDataEnvelopeError::UndersizedEnvelopeHeader);
         }
 
         let is_tombstone: [u8; DATA_ENVELOPE_TOMBSTONE_FLAG_SIZE_BYTES] =
@@ -64,6 +64,7 @@ impl ClusterDataEnvelopeHeader {
     }
 }
 
+#[derive(Debug, PartialEq)]
 pub struct ClusterDataEnvelope {
     pub header: ClusterDataEnvelopeHeader,
     pub data: Box<[u8]>,
@@ -86,7 +87,7 @@ impl ClusterDataEnvelope {
 
     pub fn decode(bytes: &[u8]) -> Result<Self, ClusterDataEnvelopeError> {
         let header = ClusterDataEnvelopeHeader::decode(bytes)?;
-        let data = &bytes[DATA_ENVELOPE_TIMESTAMP_SIZE_BYTES..];
+        let data = &bytes[DATA_ENVELOPE_HEADER_SIZE_BYTES..];
 
         Ok(Self {
             header,
@@ -97,7 +98,7 @@ impl ClusterDataEnvelope {
     pub fn encode(&self) -> Vec<u8> {
         let mut vec: Vec<u8> =
             Vec::with_capacity(DATA_ENVELOPE_HEADER_SIZE_BYTES + self.data.len());
-        vec.extend_from_slice(&self.header.timestamp.to_be_bytes());
+        vec.extend_from_slice(&self.header.encode());
         vec.extend_from_slice(&self.data);
 
         vec
@@ -107,7 +108,10 @@ impl ClusterDataEnvelope {
 #[cfg(test)]
 mod test {
     mod header {
-        use crate::envelope::{ClusterDataEnvelopeHeader, DATA_ENVELOPE_HEADER_SIZE_BYTES};
+        use crate::{
+            envelope::{ClusterDataEnvelopeHeader, DATA_ENVELOPE_HEADER_SIZE_BYTES},
+            error::ClusterDataEnvelopeError,
+        };
 
         #[test]
         fn new() {
@@ -145,7 +149,12 @@ mod test {
 
         #[test]
         fn decode_err() {
-            todo!();
+            let header = ClusterDataEnvelopeHeader::new(0);
+
+            assert!(matches!(
+                ClusterDataEnvelopeHeader::decode(&header.encode()[..8]),
+                Err(ClusterDataEnvelopeError::UndersizedEnvelopeHeader)
+            ));
         }
 
         #[test]
@@ -175,9 +184,38 @@ mod test {
         fn new() {
             let envelope = ClusterDataEnvelope::new(&55u32.to_be_bytes());
 
-            assert!(envelope.header.is_tombstone & 1 == 0);
+            assert!((envelope.header.is_tombstone & 1) == 0);
             assert!(envelope.header.timestamp <= ClusterDataEnvelopeHeader::get_timestamp());
-            // assert_eq!(envelope.data, &Box::from(&55u32.to_be_bytes()));
+            assert_eq!(&*envelope.data, &55u32.to_be_bytes());
+        }
+
+        #[test]
+        fn tombstone() {
+            let envelope = ClusterDataEnvelope::tombstone();
+
+            assert!((envelope.header.is_tombstone & 1) == 1);
+            assert!(envelope.header.timestamp <= ClusterDataEnvelopeHeader::get_timestamp());
+            assert_eq!(&*envelope.data, &[]);
+        }
+
+        #[test]
+        fn encode_decode_trip() {
+            let envelope = ClusterDataEnvelope::new(&55u32.to_be_bytes());
+
+            assert_eq!(
+                envelope,
+                ClusterDataEnvelope::decode(&envelope.encode()).unwrap()
+            );
+        }
+
+        #[test]
+        fn encode_decode_tombstone() {
+            let envelope = ClusterDataEnvelope::tombstone();
+
+            assert_eq!(
+                envelope,
+                ClusterDataEnvelope::decode(&envelope.encode()).unwrap()
+            );
         }
     }
 }
