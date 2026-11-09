@@ -144,15 +144,19 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
         }
 
         // We need to make sure the data from every node is consistent with each other, otherwise
-        // we look at the timestamp (need to add envelope)
+        // we look at the timestamp from the envelop
+        // TODO: Handle errors
+        let mut somes: Vec<ClusterDataEnvelope> = retrieved
+            .into_iter()
+            .flatten()
+            .map(|bytes| match ClusterDataEnvelope::decode(&bytes) {
+                Ok(envelope) => envelope,
+                Err(e) => panic!("{e}"),
+            })
+            .collect();
 
-        let mut somes: Vec<ClusterDataEnvelope> = Vec::new();
-
-        for bytes in retrieved.into_iter().flatten() {
-            somes.push(ClusterDataEnvelope::decode(&bytes)?);
-        }
-
-        if let Some(newest) = somes.into_iter().max_by_key(|data| data.timestamp) {
+        // Get the entry with the freshest timestamp
+        if let Some(newest) = somes.into_iter().max_by_key(|data| data.header.timestamp) {
             return Ok(Some(newest.data));
         }
 
