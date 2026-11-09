@@ -47,6 +47,30 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
         })
     }
 
+    // TODO: Return None instead of Error?
+    #[deprecated]
+    pub fn get(&self, k: &[u8]) -> Result<Option<Box<[u8]>>, ClusterError<DB::Error>> {
+        if self.ring.is_empty() {
+            return Err(ClusterError::EmptyCluster);
+        }
+
+        let db_id = *self.ring.get_node(&k).ok_or(ClusterError::EmptyCluster)?;
+
+        let db = self
+            .shards
+            .get(db_id)
+            .ok_or(ClusterError::RingNotSynchronized)?;
+
+        let read = db.get(k).map_err(ClusterError::NodeFailure)?;
+
+        if let Some(bytes) = read {
+            return Ok(Some(ClusterDataEnvelope::decode(&bytes)?.data));
+        }
+
+        Ok(None)
+    }
+
+    #[deprecated]
     pub fn put(&self, k: &[u8], v: &[u8]) -> Result<(), ClusterError<DB::Error>> {
         if self.ring.is_empty() {
             return Err(ClusterError::EmptyCluster);
@@ -144,9 +168,9 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
         }
 
         // We need to make sure the data from every node is consistent with each other, otherwise
-        // we look at the timestamp from the envelop
+        // we look at the timestamp from the envelope
         // TODO: Handle errors
-        let mut somes: Vec<ClusterDataEnvelope> = retrieved
+        let somes: Vec<ClusterDataEnvelope> = retrieved
             .into_iter()
             .flatten()
             .map(|bytes| match ClusterDataEnvelope::decode(&bytes) {
@@ -156,33 +180,26 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
             .collect();
 
         // Get the entry with the freshest timestamp
+        // Somes will contain either a real value or the fact the the entry has been deleted, so
+        // looking at the timestamp alone should be sufficient
         if let Some(newest) = somes.into_iter().max_by_key(|data| data.header.timestamp) {
+            // If we see a concrete tombstone, we know for a fact the entry is gone
+            if newest.is_tombstone() {
+                return Ok(None);
+            }
+
+            // TODO: Perform a patch write to nodes that are inconsistent with the freshest data
+
             return Ok(Some(newest.data));
         }
 
+        // At this point we know for a fact that there has been no write of this entry, so we return
+        // none
         Ok(None)
     }
 
-    // TODO: Return None instead of Error?
-    pub fn get(&self, k: &[u8]) -> Result<Option<Box<[u8]>>, ClusterError<DB::Error>> {
-        if self.ring.is_empty() {
-            return Err(ClusterError::EmptyCluster);
-        }
-
-        let db_id = *self.ring.get_node(&k).ok_or(ClusterError::EmptyCluster)?;
-
-        let db = self
-            .shards
-            .get(db_id)
-            .ok_or(ClusterError::RingNotSynchronized)?;
-
-        let read = db.get(k).map_err(ClusterError::NodeFailure)?;
-
-        if let Some(bytes) = read {
-            return Ok(Some(ClusterDataEnvelope::decode(&bytes)?.data));
-        }
-
-        Ok(None)
+    pub fn remove_replicated(&self, k: &[u8]) -> Result<(), ClusterError<DB::Error>> {
+        self.put_replicated(k, &ClusterDataEnvelope::tombstone().encode())
     }
 
     // Run this every n seconds/every operation/make option for this??
@@ -236,11 +253,14 @@ mod test {
             ShardedDBCluster::new(dir.path(), options).unwrap();
 
         assert!(matches!(
-            cluster.put(b"1", b"1"),
+            cluster.put_replicated(b"1", b"1"),
             Err(ClusterError::EmptyCluster)
         ));
 
-        assert!(matches!(cluster.get(b"1"), Err(ClusterError::EmptyCluster)));
+        assert!(matches!(
+            cluster.get_replicated(b"1"),
+            Err(ClusterError::EmptyCluster)
+        ));
     }
 
     #[test]
@@ -254,12 +274,12 @@ mod test {
         cluster.shards.remove(2);
 
         assert!(matches!(
-            cluster.put(b"3", b"3"),
+            cluster.put_replicated(b"3", b"3"),
             Err(ClusterError::RingNotSynchronized)
         ));
 
         assert!(matches!(
-            cluster.get(b"3"),
+            cluster.get_replicated(b"3"),
             Err(ClusterError::RingNotSynchronized)
         ));
     }
@@ -274,14 +294,14 @@ mod test {
         for i in 0..10000u32 {
             assert!(
                 cluster
-                    .put(format!("{i}").as_bytes(), format!("{i}").as_bytes())
+                    .put_replicated(format!("{i}").as_bytes(), format!("{i}").as_bytes())
                     .is_ok()
             );
         }
 
         for i in 0..10000u32 {
             assert_eq!(
-                cluster.get(format!("{i}").as_bytes()).unwrap(),
+                cluster.get_replicated(format!("{i}").as_bytes()).unwrap(),
                 Some(Box::from(format!("{i}").as_bytes())),
             );
         }

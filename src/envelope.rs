@@ -85,6 +85,10 @@ impl ClusterDataEnvelope {
         }
     }
 
+    pub fn is_tombstone(&self) -> bool {
+        (self.header.is_tombstone & 1) == 1
+    }
+
     pub fn decode(bytes: &[u8]) -> Result<Self, ClusterDataEnvelopeError> {
         let header = ClusterDataEnvelopeHeader::decode(bytes)?;
         let data = &bytes[DATA_ENVELOPE_HEADER_SIZE_BYTES..];
@@ -194,6 +198,7 @@ mod test {
             let envelope = ClusterDataEnvelope::tombstone();
 
             assert!((envelope.header.is_tombstone & 1) == 1);
+            assert!(envelope.is_tombstone());
             assert!(envelope.header.timestamp <= ClusterDataEnvelopeHeader::get_timestamp());
             assert_eq!(&*envelope.data, &[]);
         }
