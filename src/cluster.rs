@@ -91,6 +91,14 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
     }
 
     pub fn put_replicated(&self, k: &[u8], v: &[u8]) -> Result<(), ClusterError<DB::Error>> {
+        self.put_envelope(k, ClusterDataEnvelope::new(v))
+    }
+
+    fn put_envelope(
+        &self,
+        k: &[u8],
+        v: ClusterDataEnvelope,
+    ) -> Result<(), ClusterError<DB::Error>> {
         if self.ring.is_empty() {
             return Err(ClusterError::EmptyCluster);
         }
@@ -101,8 +109,6 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
             .ring
             .get_node_replicated(&k, self.options.cluster_quorum.n_replicas)
             .ok_or(ClusterError::EmptyCluster)?;
-
-        let v = ClusterDataEnvelope::new(v);
 
         // Perform the operation for every node and count acks
         // TODO: add proper handling for a node that failed
@@ -199,7 +205,7 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
     }
 
     pub fn remove_replicated(&self, k: &[u8]) -> Result<(), ClusterError<DB::Error>> {
-        self.put_replicated(k, &ClusterDataEnvelope::tombstone().encode())
+        self.put_envelope(k, ClusterDataEnvelope::tombstone())
     }
 
     // Run this every n seconds/every operation/make option for this??
@@ -226,6 +232,7 @@ mod test {
 
     use crate::{
         cluster::ShardedDBCluster,
+        envelope::ClusterDataEnvelope,
         error::ClusterError,
         options::{ClusterOptions, DEFAULT_SHARDING_FACTOR, DEFAULT_VNODES_PER_SHARD},
     };
@@ -360,6 +367,61 @@ mod test {
             assert_eq!(
                 cluster.get_replicated(format!("{i}").as_bytes()).unwrap(),
                 Some(Box::from(format!("{i}").as_bytes()))
+            );
+        }
+    }
+
+    #[test]
+    fn get_replicated_inconsistent() {
+        let dir = tempfile::tempdir().unwrap();
+        let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
+        let cluster: ShardedDBCluster<BitcaskInstance> =
+            ShardedDBCluster::new(dir.path(), options).unwrap();
+
+        // Fill cluster with data
+        assert!(cluster.put_replicated(b"1", b"1").is_ok());
+
+        // Find one of the shards that house the entry
+        let shard = cluster
+            .shards
+            .iter()
+            .find(|shard| shard.contains(b"1"))
+            .unwrap();
+
+        // Put a fresher entry into that shard
+        assert!(
+            shard
+                .put(b"1", &ClusterDataEnvelope::new(b"2").encode())
+                .is_ok()
+        );
+
+        // Cluster-wide read should now return the value with the freshest timestamp
+        assert_eq!(&*cluster.get_replicated(b"1").unwrap().unwrap(), b"2");
+    }
+
+    #[test]
+    fn remove_replicated() {
+        let dir = tempfile::tempdir().unwrap();
+        let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
+        let cluster: ShardedDBCluster<BitcaskInstance> =
+            ShardedDBCluster::new(dir.path(), options).unwrap();
+
+        for i in 0..10000u32 {
+            assert!(
+                cluster
+                    .put_replicated(format!("{i}").as_bytes(), format!("{i}").as_bytes())
+                    .is_ok()
+            );
+        }
+
+        for i in 0..5000u32 {
+            assert!(cluster.remove_replicated(format!("{i}").as_bytes()).is_ok());
+
+            assert!(
+                cluster
+                    .get_replicated(format!("{i}").as_bytes())
+                    .unwrap()
+                    .is_none(),
             );
         }
     }

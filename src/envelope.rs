@@ -60,7 +60,7 @@ impl ClusterDataEnvelopeHeader {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("Clock may have gone backwards")
-            .as_millis() as u64
+            .as_nanos() as u64
     }
 }
 
