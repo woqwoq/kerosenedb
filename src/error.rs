@@ -15,17 +15,19 @@ pub enum ClusterError<E> {
     )]
     InvalidShardCount,
     #[error("unexpected quorum error: {0}")]
-    QuorumError(QuorumError),
+    QuorumError(QuorumError<E>),
     #[error("unexpected error while decoding/encoding the envelope: {0}")]
     ClusterDataEnvelopeError(#[from] ClusterDataEnvelopeError),
+    #[error("unexpected error during a read-patch of an inconsistent node: {0}")]
+    ReadPatchError(E),
 }
 
 #[derive(Error, Debug)]
-pub enum QuorumError {
-    #[error("a stated quorum hasn't been satisfied while performing a write operation")]
-    WriteQuorumUnsatisfied,
-    #[error("a stated quorum hasn't been satisfied while performing a read operation")]
-    ReadQuorumUnsatisfied,
+pub enum QuorumError<E> {
+    #[error("a stated quorum hasn't been satisfied while performing a write operation: {0}")]
+    WriteQuorumUnsatisfied(Vec<E>),
+    #[error("a stated quorum hasn't been satisfied while performing a read operation: {0}")]
+    ReadQuorumUnsatisfied(Vec<E>),
 }
 
 #[derive(Error, Debug)]

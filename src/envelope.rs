@@ -176,7 +176,7 @@ mod test {
         fn get_timestamp() {
             assert!(
                 ClusterDataEnvelopeHeader::get_timestamp()
-                    >= ClusterDataEnvelopeHeader::get_timestamp()
+                    <= ClusterDataEnvelopeHeader::get_timestamp()
             );
         }
     }

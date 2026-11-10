@@ -114,6 +114,7 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
         // TODO: add proper handling for a node that failed
         let mut failures: Vec<DB::Error> = Vec::new();
         let mut acks = 0usize;
+
         for db_id in db_ids {
             let db = self
                 .shards
@@ -129,7 +130,7 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
         // Tolerate failures as long as quorum is satisfied
         if acks < self.options.cluster_quorum.w_quorum {
             return Err(ClusterError::QuorumError(
-                QuorumError::WriteQuorumUnsatisfied,
+                QuorumError::WriteQuorumUnsatisfied(failures),
             ));
         }
 
@@ -152,7 +153,9 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
         // Perform the operation for every node and count acks
         // TODO: add proper handling for a node that failed
         let mut failures: Vec<DB::Error> = Vec::new();
-        let mut retrieved: Vec<Option<Box<[u8]>>> = Vec::new();
+
+        type ShardRetrievedData = (usize, Option<Box<[u8]>>);
+        let mut retrieved: Vec<ShardRetrievedData> = Vec::new();
 
         for db_id in db_ids {
             let db = self
@@ -161,7 +164,7 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
                 .ok_or(ClusterError::RingNotSynchronized)?;
 
             match db.get(k) {
-                Ok(v) => retrieved.push(v),
+                Ok(v) => retrieved.push((db_id, v)),
                 Err(e) => failures.push(e),
             };
         }
@@ -169,34 +172,62 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
         // Tolerate failures as long as quorum is satisfied
         if retrieved.len() < self.options.cluster_quorum.r_quorum {
             return Err(ClusterError::QuorumError(
-                QuorumError::ReadQuorumUnsatisfied,
+                QuorumError::ReadQuorumUnsatisfied(failures),
             ));
         }
 
         // We need to make sure the data from every node is consistent with each other, otherwise
         // we look at the timestamp from the envelope
-        // TODO: Handle errors
-        let somes: Vec<ClusterDataEnvelope> = retrieved
+
+        let mut dbs_to_patch: Vec<usize> = retrieved
+            .iter()
+            .filter(|(_, retrieved)| retrieved.is_none())
+            .map(|(db_id, _)| *db_id)
+            .collect();
+
+        // TODO: Handle envelope decoding errors
+        type ShardRetrievedEnvelope = (usize, ClusterDataEnvelope);
+        let somes: Vec<ShardRetrievedEnvelope> = retrieved
             .into_iter()
-            .flatten()
-            .map(|bytes| match ClusterDataEnvelope::decode(&bytes) {
-                Ok(envelope) => envelope,
-                Err(e) => panic!("{e}"),
+            .filter_map(|(db_id, bytes)| {
+                let bytes = bytes?;
+
+                match ClusterDataEnvelope::decode(&bytes) {
+                    Ok(envelope) => Some((db_id, envelope)),
+                    Err(e) => panic!("{e}"),
+                }
             })
             .collect();
 
         // Get the entry with the freshest timestamp
-        // Somes will contain either a real value or the fact the the entry has been deleted, so
-        // looking at the timestamp alone should be sufficient
-        if let Some(newest) = somes.into_iter().max_by_key(|data| data.header.timestamp) {
+        // Somes will contain either a real value or the fact the the entry has been deleted (tombstone), so
+        // looking at the timestamp alone is sufficient to find the freshest entry
+        if let Some((_, newest)) = somes.iter().max_by_key(|(_, data)| data.header.timestamp) {
+            // TODO: Perform a patch write to nodes that are inconsistent with the freshest data
+            let inconsistent: Vec<usize> = somes
+                .iter()
+                .filter(|(_, envelope)| newest.header.timestamp > envelope.header.timestamp)
+                .map(|(db_id, _)| *db_id)
+                .collect();
+
+            dbs_to_patch.extend_from_slice(&inconsistent);
+
+            for db_to_patch in dbs_to_patch {
+                let db = self
+                    .shards
+                    .get(db_to_patch)
+                    .ok_or(ClusterError::RingNotSynchronized)?;
+
+                db.put(k, &newest.encode())
+                    .map_err(ClusterError::ReadPatchError)?;
+            }
+
             // If we see a concrete tombstone, we know for a fact the entry is gone
             if newest.is_tombstone() {
                 return Ok(None);
             }
 
-            // TODO: Perform a patch write to nodes that are inconsistent with the freshest data
-
-            return Ok(Some(newest.data));
+            return Ok(Some(newest.data.to_owned()));
         }
 
         // At this point we know for a fact that there has been no write of this entry, so we return
@@ -372,7 +403,26 @@ mod test {
     }
 
     #[test]
-    fn get_replicated_inconsistent() {
+    fn get_replicated_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
+        let cluster: ShardedDBCluster<BitcaskInstance> =
+            ShardedDBCluster::new(dir.path(), options).unwrap();
+
+        // Make sure when an engine returns None, we handle it properly
+        assert!(cluster.get_replicated(b"1").unwrap().is_none());
+
+        // Add an entry
+        assert!(cluster.put_replicated(b"1", b"1").is_ok());
+
+        // Remove an entry (add a tombstone envelope)
+        assert!(cluster.remove_replicated(b"1").is_ok());
+        // Make sure tombstone envelope is handled
+        assert!(cluster.get_replicated(b"1").unwrap().is_none());
+    }
+
+    #[test]
+    fn get_replicated_inconsistent_is_repaired() {
         let dir = tempfile::tempdir().unwrap();
         let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
         let cluster: ShardedDBCluster<BitcaskInstance> =
@@ -381,22 +431,60 @@ mod test {
         // Fill cluster with data
         assert!(cluster.put_replicated(b"1", b"1").is_ok());
 
-        // Find one of the shards that house the entry
-        let shard = cluster
+        // Find all of the shards that house the entry
+        let shards: Vec<&BitcaskInstance> = cluster
             .shards
             .iter()
-            .find(|shard| shard.contains(b"1"))
-            .unwrap();
+            .filter(|shard| shard.contains(b"1"))
+            .collect();
 
-        // Put a fresher entry into that shard
+        // Put a fresher entry into first shard
+        let mut mod_iter = shards.iter();
         assert!(
-            shard
+            mod_iter
+                .next()
+                .unwrap()
                 .put(b"1", &ClusterDataEnvelope::new(b"2").encode())
                 .is_ok()
         );
+        // Completely remove the entry so that engine returns None
+        assert!(mod_iter.next().unwrap().remove(b"1").is_ok());
 
-        // Cluster-wide read should now return the value with the freshest timestamp
+        // Cluster-wide read should now return the value with the freshest timestamp and repair
+        // inconsistent nodes
         assert_eq!(&*cluster.get_replicated(b"1").unwrap().unwrap(), b"2");
+
+        // Make sure all other nodes have been repaired
+        shards.iter().for_each(|shard| {
+            assert_eq!(
+                &*ClusterDataEnvelope::decode(&shard.get(b"1").unwrap().unwrap())
+                    .unwrap()
+                    .data,
+                b"2"
+            );
+        });
+
+        // Simulate a cluster-wide removal
+        assert!(
+            shards
+                .first()
+                .unwrap()
+                .put(b"1", &ClusterDataEnvelope::tombstone().encode())
+                .is_ok()
+        );
+
+        // Cluster-wide read should now return the value with the freshest timestamp and repair
+        // inconsistent nodes
+        assert!(cluster.get_replicated(b"1").unwrap().is_none());
+
+        // Make sure all other nodes have been repaired
+        shards.iter().for_each(|shard| {
+            assert!(
+                ClusterDataEnvelope::decode(&shard.get(b"1").unwrap().unwrap())
+                    .unwrap()
+                    .is_tombstone()
+            );
+        });
     }
 
     #[test]
