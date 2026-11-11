@@ -108,13 +108,13 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
         // n clockwise-next replicas according to quorum
         let db_ids = self.get_shards_for_key(k)?;
 
-        // Perform the operation for every node and count acks
         // TODO: add proper handling for a node that failed
         let mut failures: Vec<DB::Error> = Vec::new();
 
         type ShardRetrievedData = (usize, Option<Box<[u8]>>);
         let mut retrieved: Vec<ShardRetrievedData> = Vec::new();
 
+        // Perform the operation for every node and count acks
         for db_id in db_ids {
             let db = self
                 .shards
@@ -136,49 +136,34 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
 
         // We need to make sure the data from every node is consistent with each other, otherwise
         // we look at the timestamp from the envelope
-
-        let mut dbs_to_patch: Vec<usize> = retrieved
-            .iter()
-            .filter(|(_, retrieved)| retrieved.is_none())
-            .map(|(db_id, _)| *db_id)
-            .collect();
-
-        // TODO: Handle envelope decoding errors
         type ShardRetrievedEnvelope = (usize, ClusterDataEnvelope);
-        let somes: Vec<ShardRetrievedEnvelope> = retrieved
-            .into_iter()
-            .filter_map(|(db_id, bytes)| {
-                let bytes = bytes?;
-
-                match ClusterDataEnvelope::decode(&bytes) {
-                    Ok(envelope) => Some((db_id, envelope)),
-                    Err(e) => panic!("{e}"),
-                }
-            })
-            .collect();
+        let mut dbs_to_patch: Vec<usize> = Vec::new();
+        let mut somes: Vec<ShardRetrievedEnvelope> = Vec::new();
+        for (db_id, bytes) in retrieved.into_iter() {
+            match bytes {
+                Some(bytes) => match ClusterDataEnvelope::decode(&bytes) {
+                    Ok(envelope) => somes.push((db_id, envelope)),
+                    Err(e) => panic!("{e}"), // TODO: Handle this error
+                },
+                None => dbs_to_patch.push(db_id), // When entry is not found, we assume the shard is inconsistent. When at least one Some is found, we verify and perform read-repair
+            }
+        }
 
         // Get the entry with the freshest timestamp
         // Somes will contain either a real value or the fact the the entry has been deleted (tombstone), so
         // looking at the timestamp alone is sufficient to find the freshest entry
         if let Some((_, newest)) = somes.iter().max_by_key(|(_, data)| data.header.timestamp) {
             // TODO: Perform a patch write to nodes that are inconsistent with the freshest data
-            let inconsistent: Vec<usize> = somes
+            let outdated: Vec<usize> = somes
                 .iter()
                 .filter(|(_, envelope)| newest.header.timestamp > envelope.header.timestamp)
                 .map(|(db_id, _)| *db_id)
                 .collect();
+            dbs_to_patch.extend_from_slice(&outdated); // Shards that returned None and shards that
+            // have outdated data
 
-            dbs_to_patch.extend_from_slice(&inconsistent);
-
-            for db_to_patch in dbs_to_patch {
-                let db = self
-                    .shards
-                    .get(db_to_patch)
-                    .ok_or(ClusterError::RingNotSynchronized)?;
-
-                db.put(k, &newest.encode())
-                    .map_err(ClusterError::ReadPatchError)?;
-            }
+            // Best effor read-repair
+            let _ = self.patch_inconsistent_shards(&dbs_to_patch, k, newest);
 
             // If we see a concrete tombstone, we know for a fact the entry is gone
             if newest.is_tombstone() {
@@ -188,13 +173,30 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
             return Ok(Some(newest.data.to_owned()));
         }
 
-        // At this point we know for a fact that there has been no write of this entry, so we return
-        // none
+        // At this point we know for a fact that there has been no write of this entry, so we return none
         Ok(None)
     }
 
     pub fn remove(&self, k: &[u8]) -> Result<(), ClusterError<DB::Error>> {
         self.put_envelope(k, ClusterDataEnvelope::tombstone())
+    }
+
+    fn patch_inconsistent_shards(
+        &self,
+        dbs_to_patch: &[usize],
+        k: &[u8],
+        newest: &ClusterDataEnvelope,
+    ) -> Result<(), ClusterError<DB::Error>> {
+        for db_to_patch in dbs_to_patch {
+            let Some(db) = self.shards.get(*db_to_patch) else {
+                continue;
+            };
+
+            let _ = db
+                .put(k, &newest.encode())
+                .map_err(ClusterError::ReadPatchError);
+        }
+        Ok(())
     }
 
     // Run this every n seconds/every operation/make option for this??
