@@ -30,14 +30,12 @@ fn main() {
     let cluster: ShardedDBCluster<BitcaskInstance> = ShardedDBCluster::new(&dir, options).unwrap();
 
     for i in 0..10000u32 {
-        cluster
-            .put_replicated(&i.to_be_bytes(), &i.to_be_bytes())
-            .unwrap();
+        cluster.put(&i.to_be_bytes(), &i.to_be_bytes()).unwrap();
     }
 
     for i in 0..10000u32 {
         assert_eq!(
-            cluster.get_replicated(&i.to_be_bytes()).unwrap().unwrap(),
+            cluster.get(&i.to_be_bytes()).unwrap().unwrap(),
             Box::from(i.to_be_bytes()),
         );
     }

@@ -47,50 +47,13 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
         })
     }
 
-    // TODO: Return None instead of Error?
-    #[deprecated]
-    pub fn get(&self, k: &[u8]) -> Result<Option<Box<[u8]>>, ClusterError<DB::Error>> {
-        if self.ring.is_empty() {
-            return Err(ClusterError::EmptyCluster);
-        }
-
-        let db_id = *self.ring.get_node(&k).ok_or(ClusterError::EmptyCluster)?;
-
-        let db = self
-            .shards
-            .get(db_id)
-            .ok_or(ClusterError::RingNotSynchronized)?;
-
-        let read = db.get(k).map_err(ClusterError::NodeFailure)?;
-
-        if let Some(bytes) = read {
-            return Ok(Some(ClusterDataEnvelope::decode(&bytes)?.data));
-        }
-
-        Ok(None)
+    fn get_shards_for_key(&self, k: &[u8]) -> Result<Vec<usize>, ClusterError<DB::Error>> {
+        self.ring
+            .get_node_replicated(&k, self.options.cluster_quorum.n_replicas)
+            .ok_or(ClusterError::EmptyCluster)
     }
 
-    #[deprecated]
     pub fn put(&self, k: &[u8], v: &[u8]) -> Result<(), ClusterError<DB::Error>> {
-        if self.ring.is_empty() {
-            return Err(ClusterError::EmptyCluster);
-        }
-
-        let db_id = *self.ring.get_node(&k).ok_or(ClusterError::EmptyCluster)?;
-
-        let v = ClusterDataEnvelope::new(v);
-
-        let db = self
-            .shards
-            .get(db_id)
-            .ok_or(ClusterError::RingNotSynchronized)?;
-
-        db.put(k, &v.encode()).map_err(ClusterError::NodeFailure)?;
-
-        Ok(())
-    }
-
-    pub fn put_replicated(&self, k: &[u8], v: &[u8]) -> Result<(), ClusterError<DB::Error>> {
         self.put_envelope(k, ClusterDataEnvelope::new(v))
     }
 
@@ -104,11 +67,8 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
         }
 
         // Ask HashRing what nodes will house the new KV pair: First node as per the hashed key and
-        // n clockwise-next replicas
-        let db_ids = self
-            .ring
-            .get_node_replicated(&k, self.options.cluster_quorum.n_replicas)
-            .ok_or(ClusterError::EmptyCluster)?;
+        // n clockwise-next replicas according to quorum
+        let db_ids = self.get_shards_for_key(k)?;
 
         // Perform the operation for every node and count acks
         // TODO: add proper handling for a node that failed
@@ -137,18 +97,16 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
         Ok(())
     }
 
-    // TODO: Return None instead of Error?
-    pub fn get_replicated(&self, k: &[u8]) -> Result<Option<Box<[u8]>>, ClusterError<DB::Error>> {
+    // TODO: Clean up the read-repair
+    pub fn get(&self, k: &[u8]) -> Result<Option<Box<[u8]>>, ClusterError<DB::Error>> {
+        // TODO: Return None instead of Error?
         if self.ring.is_empty() {
             return Err(ClusterError::EmptyCluster);
         }
 
-        // Ask HashRing what nodes will house the new KV pair: First node as per the hashed key and
-        // n clockwise-next replicas
-        let db_ids = self
-            .ring
-            .get_node_replicated(&k, self.options.cluster_quorum.n_replicas)
-            .ok_or(ClusterError::EmptyCluster)?;
+        // Ask HashRing what nodes house the given key: First node as per the hashed key and
+        // n clockwise-next replicas according to quorum
+        let db_ids = self.get_shards_for_key(k)?;
 
         // Perform the operation for every node and count acks
         // TODO: add proper handling for a node that failed
@@ -235,7 +193,7 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
         Ok(None)
     }
 
-    pub fn remove_replicated(&self, k: &[u8]) -> Result<(), ClusterError<DB::Error>> {
+    pub fn remove(&self, k: &[u8]) -> Result<(), ClusterError<DB::Error>> {
         self.put_envelope(k, ClusterDataEnvelope::tombstone())
     }
 
@@ -291,14 +249,11 @@ mod test {
             ShardedDBCluster::new(dir.path(), options).unwrap();
 
         assert!(matches!(
-            cluster.put_replicated(b"1", b"1"),
+            cluster.put(b"1", b"1"),
             Err(ClusterError::EmptyCluster)
         ));
 
-        assert!(matches!(
-            cluster.get_replicated(b"1"),
-            Err(ClusterError::EmptyCluster)
-        ));
+        assert!(matches!(cluster.get(b"1"), Err(ClusterError::EmptyCluster)));
     }
 
     #[test]
@@ -312,12 +267,12 @@ mod test {
         cluster.shards.remove(2);
 
         assert!(matches!(
-            cluster.put_replicated(b"3", b"3"),
+            cluster.put(b"3", b"3"),
             Err(ClusterError::RingNotSynchronized)
         ));
 
         assert!(matches!(
-            cluster.get_replicated(b"3"),
+            cluster.get(b"3"),
             Err(ClusterError::RingNotSynchronized)
         ));
     }
@@ -332,14 +287,14 @@ mod test {
         for i in 0..10000u32 {
             assert!(
                 cluster
-                    .put_replicated(format!("{i}").as_bytes(), format!("{i}").as_bytes())
+                    .put(format!("{i}").as_bytes(), format!("{i}").as_bytes())
                     .is_ok()
             );
         }
 
         for i in 0..10000u32 {
             assert_eq!(
-                cluster.get_replicated(format!("{i}").as_bytes()).unwrap(),
+                cluster.get(format!("{i}").as_bytes()).unwrap(),
                 Some(Box::from(format!("{i}").as_bytes())),
             );
         }
@@ -356,7 +311,7 @@ mod test {
         for i in 0..10000u32 {
             assert!(
                 cluster
-                    .put_replicated(format!("{i}").as_bytes(), format!("{i}").as_bytes())
+                    .put(format!("{i}").as_bytes(), format!("{i}").as_bytes())
                     .is_ok()
             );
         }
@@ -388,7 +343,7 @@ mod test {
         for i in 0..10000u32 {
             assert!(
                 cluster
-                    .put_replicated(format!("{i}").as_bytes(), format!("{i}").as_bytes())
+                    .put(format!("{i}").as_bytes(), format!("{i}").as_bytes())
                     .is_ok()
             );
         }
@@ -396,7 +351,7 @@ mod test {
         // Make sure every node succeeds the read
         for i in 0..10000u32 {
             assert_eq!(
-                cluster.get_replicated(format!("{i}").as_bytes()).unwrap(),
+                cluster.get(format!("{i}").as_bytes()).unwrap(),
                 Some(Box::from(format!("{i}").as_bytes()))
             );
         }
@@ -410,15 +365,15 @@ mod test {
             ShardedDBCluster::new(dir.path(), options).unwrap();
 
         // Make sure when an engine returns None, we handle it properly
-        assert!(cluster.get_replicated(b"1").unwrap().is_none());
+        assert!(cluster.get(b"1").unwrap().is_none());
 
         // Add an entry
-        assert!(cluster.put_replicated(b"1", b"1").is_ok());
+        assert!(cluster.put(b"1", b"1").is_ok());
 
         // Remove an entry (add a tombstone envelope)
-        assert!(cluster.remove_replicated(b"1").is_ok());
+        assert!(cluster.remove(b"1").is_ok());
         // Make sure tombstone envelope is handled
-        assert!(cluster.get_replicated(b"1").unwrap().is_none());
+        assert!(cluster.get(b"1").unwrap().is_none());
     }
 
     #[test]
@@ -429,7 +384,7 @@ mod test {
             ShardedDBCluster::new(dir.path(), options).unwrap();
 
         // Fill cluster with data
-        assert!(cluster.put_replicated(b"1", b"1").is_ok());
+        assert!(cluster.put(b"1", b"1").is_ok());
 
         // Find all of the shards that house the entry
         let shards: Vec<&BitcaskInstance> = cluster
@@ -452,7 +407,7 @@ mod test {
 
         // Cluster-wide read should now return the value with the freshest timestamp and repair
         // inconsistent nodes
-        assert_eq!(&*cluster.get_replicated(b"1").unwrap().unwrap(), b"2");
+        assert_eq!(&*cluster.get(b"1").unwrap().unwrap(), b"2");
 
         // Make sure all other nodes have been repaired
         shards.iter().for_each(|shard| {
@@ -475,7 +430,7 @@ mod test {
 
         // Cluster-wide read should now return the value with the freshest timestamp and repair
         // inconsistent nodes
-        assert!(cluster.get_replicated(b"1").unwrap().is_none());
+        assert!(cluster.get(b"1").unwrap().is_none());
 
         // Make sure all other nodes have been repaired
         shards.iter().for_each(|shard| {
@@ -497,20 +452,15 @@ mod test {
         for i in 0..10000u32 {
             assert!(
                 cluster
-                    .put_replicated(format!("{i}").as_bytes(), format!("{i}").as_bytes())
+                    .put(format!("{i}").as_bytes(), format!("{i}").as_bytes())
                     .is_ok()
             );
         }
 
         for i in 0..5000u32 {
-            assert!(cluster.remove_replicated(format!("{i}").as_bytes()).is_ok());
+            assert!(cluster.remove(format!("{i}").as_bytes()).is_ok());
 
-            assert!(
-                cluster
-                    .get_replicated(format!("{i}").as_bytes())
-                    .unwrap()
-                    .is_none(),
-            );
+            assert!(cluster.get(format!("{i}").as_bytes()).unwrap().is_none(),);
         }
     }
 }
