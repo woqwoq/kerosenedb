@@ -9,7 +9,7 @@ use crate::{
     ring::{HashRing, HashRingDefaultBuildHasher},
 };
 
-const SHARD_SUBDIR_FORMAT: &str = "shard_";
+pub const SHARD_SUBDIR_FORMAT: &str = "shard_";
 pub const DEFAULT_SHARD_FACTOR: usize = 3;
 
 pub struct ShardedDBCluster<DB: KeyValueDatabase> {

@@ -9,7 +9,7 @@ use kerosenedb::{
     droplet::{
         Droplet,
         requests::{
-            PingRequest, droplet_service_client::DropletServiceClient,
+            GetRequest, PutRequest, droplet_service_client::DropletServiceClient,
             droplet_service_server::DropletServiceServer,
         },
     },
@@ -20,8 +20,10 @@ use tonic::transport::Server;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let server = tokio::spawn(async {
+        let dir = PathBuf::from("cluster");
         let addr = "[::1]:50051".parse().unwrap();
-        let droplet_server = Droplet::default();
+        let droplet_server: Droplet<BitcaskInstance> =
+            Droplet::new(1, &dir, ClusterOptions::default(), &addr).unwrap();
 
         println!("Droplet server listening on {addr}");
 
@@ -32,17 +34,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap();
     });
 
-    std::thread::sleep(std::time::Duration::from_secs(5));
+    std::thread::sleep(std::time::Duration::from_secs(1));
 
     let mut client = DropletServiceClient::connect("http://[::1]:50051").await?;
 
-    let request = tonic::Request::new(PingRequest::default());
+    for i in 0..1000u32 {
+        let request = tonic::Request::new(PutRequest {
+            key: Vec::from(&i.to_be_bytes()),
+            value: Vec::from(&i.to_be_bytes()),
+        });
 
-    let response = client.ping(request).await?;
+        let response = client.put(request).await?;
 
-    println!("RESPONSE={response:?}");
+        assert_eq!(response.metadata().get("grpc-status").unwrap(), "0");
+    }
 
-    server.await?;
+    for i in 0..1000u32 {
+        let request = tonic::Request::new(GetRequest {
+            key: Vec::from(&i.to_be_bytes()),
+        });
+
+        let response = client.get(request).await?;
+
+        assert_eq!(
+            response.into_inner().value.unwrap(),
+            Vec::from(&i.to_be_bytes())
+        );
+    }
+
+    server.abort();
 
     Ok(())
 }
