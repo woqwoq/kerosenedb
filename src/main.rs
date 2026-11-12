@@ -4,12 +4,50 @@ use bitcask::{
     BitcaskInstance,
     options::{BitcaskOptions, KB},
 };
-use nosql_db::{
+use kerosenedb::{
     cluster::ShardedDBCluster,
+    droplet::{
+        Droplet,
+        requests::{
+            PingRequest, droplet_service_client::DropletServiceClient,
+            droplet_service_server::DropletServiceServer,
+        },
+    },
     options::{ClusterOptions, ClusterQuorum},
 };
+use tonic::transport::Server;
 
-fn main() {
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let server = tokio::spawn(async {
+        let addr = "[::1]:50051".parse().unwrap();
+        let droplet_server = Droplet::default();
+
+        println!("Droplet server listening on {addr}");
+
+        Server::builder()
+            .add_service(DropletServiceServer::new(droplet_server))
+            .serve(addr)
+            .await
+            .unwrap();
+    });
+
+    std::thread::sleep(std::time::Duration::from_secs(5));
+
+    let mut client = DropletServiceClient::connect("http://[::1]:50051").await?;
+
+    let request = tonic::Request::new(PingRequest::default());
+
+    let response = client.ping(request).await?;
+
+    println!("RESPONSE={response:?}");
+
+    server.await?;
+
+    Ok(())
+}
+
+fn demo() {
     let dir = PathBuf::from("cluster");
     let options = ClusterOptions::default()
         .sharding_factor(5)

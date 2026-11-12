@@ -1,0 +1,36 @@
+syntax = "proto3";
+
+package kerosenedb.droplet;
+
+service DropletService {
+  rpc Get(GetRequest) returns (GetResponse) {}
+  rpc Put(PutRequest) returns (PutResponse) {}
+  rpc Remove(RemoveRequest) returns (RemoveResponse) {}
+  rpc Ping(PingRequest) returns (PingResponse) {}
+}
+
+// Get
+message GetRequest {
+  bytes key = 1;
+}
+message GetResponse {
+  optional bytes value = 1;
+}
+
+// Put
+message PutRequest {
+  bytes key = 1;
+  bytes value = 2;
+}
+message PutResponse {}
+
+// Remove
+message RemoveRequest {
+  bytes key = 1;
+  bytes envelope = 2;
+}
+message RemoveResponse {}
+
+// Ping
+message PingRequest {}
+message PingResponse {}
