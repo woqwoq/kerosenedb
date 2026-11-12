@@ -1,11 +1,15 @@
 [package]
-name = "nosql-db"
+name = "kerosenedb"
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
 bitcask = { git = "https://github.com/woqwoq/bitcask", branch = "master" }
+prost = "0.14.5"
 thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["full"] }
+tonic = "0.14.9"
+tonic-prost = "0.14.9"
 
 [dev-dependencies]
 tempfile = "3.27.0"
@@ -13,3 +17,7 @@ tempfile = "3.27.0"
 [profile.profiling]
 inherits = "release"
 debug = true
+
+[build-dependencies]
+tonic-build = "0.14.9"
+tonic-prost-build = "0.14.9"
