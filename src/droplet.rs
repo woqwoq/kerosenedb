@@ -2,22 +2,24 @@ use std::{
     collections::HashMap,
     net::SocketAddr,
     path::{Path, PathBuf},
-    str::FromStr,
 };
 
 use bitcask::KeyValueDatabase;
 use tonic::{
     Request, Response, Status,
-    transport::{Channel, Endpoint, Uri},
+    transport::{Channel, Endpoint},
 };
 
 use crate::{
     cluster::SHARD_SUBDIR_FORMAT,
     droplet::requests::{
-        GetRequest, GetResponse, PingRequest, PingResponse, PutRequest, PutResponse, RemoveRequest,
-        RemoveResponse, droplet_service_client::DropletServiceClient,
+        GetRequest, GetResponse, PingRequest, PingResponse, PutInternalRequest, PutRequest,
+        PutResponse, RemoveRequest, RemoveResponse,
+        droplet_internal_service_client::DropletInternalServiceClient,
+        droplet_service_client::DropletServiceClient,
     },
-    error::ClusterError,
+    envelope::ClusterDataEnvelope,
+    error::{ClusterError, QuorumError},
     options::ClusterOptions,
     ring::HashRing,
 };
@@ -33,7 +35,7 @@ pub struct Droplet<DB: KeyValueDatabase, C = Channel> {
 
     db: DB,
     ring: HashRing<SocketAddr>,
-    peers: HashMap<SocketAddr, DropletServiceClient<C>>,
+    peers: HashMap<SocketAddr, DropletInternalServiceClient<C>>,
     running_address: SocketAddr,
 }
 
@@ -56,7 +58,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
             let channel = Endpoint::from_shared(format!("http://{}", peer))
                 .unwrap()
                 .connect_lazy();
-            peers.insert(*peer, DropletServiceClient::new(channel));
+            peers.insert(*peer, DropletInternalServiceClient::new(channel));
         }
 
         Ok(Self {
@@ -69,10 +71,71 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
             running_address: *running_address,
         })
     }
+
+    fn get_shards_for_key(&self, k: &[u8]) -> Result<Vec<SocketAddr>, ClusterError<Status>> {
+        self.ring
+            .get_node_replicated(&k, self.options.cluster_quorum.n_replicas)
+            .ok_or(ClusterError::EmptyCluster)
+    }
+
+    async fn put_envelope(
+        &self,
+        k: &[u8],
+        v: ClusterDataEnvelope,
+    ) -> Result<(), ClusterError<Status>> {
+        if self.ring.is_empty() {
+            return Err(ClusterError::EmptyCluster);
+        }
+
+        // Ask HashRing what nodes will house the new KV pair: First node as per the hashed key and
+        // n clockwise-next replicas according to quorum
+        let db_ids = self.get_shards_for_key(k)?;
+
+        // Perform the operation for every node and count acks
+        // TODO: add proper handling for a node that failed
+        let mut failures: Vec<Status> = Vec::new();
+        let mut acks = 0usize;
+
+        for db_addr in db_ids {
+            if db_addr == self.running_address {
+                match self.db.put(k, &v.encode()) {
+                    Ok(_) => acks += 1,
+                    Err(e) => failures.push(Status::internal(format!("{e}"))),
+                }
+
+                continue;
+            }
+
+            let mut db = self
+                .peers
+                .get(&db_addr)
+                .ok_or(ClusterError::RingNotSynchronized)?
+                .clone();
+
+            let put_request = Request::new(PutInternalRequest {
+                key: k.to_vec(),
+                value: v.encode(),
+            });
+
+            match db.put_internal(put_request).await {
+                Ok(_) => acks += 1,
+                Err(e) => failures.push(e),
+            };
+        }
+
+        // Tolerate failures as long as quorum is satisfied
+        if acks < self.options.cluster_quorum.w_quorum {
+            return Err(ClusterError::QuorumError(
+                QuorumError::WriteQuorumUnsatisfied(failures),
+            ));
+        }
+
+        Ok(())
+    }
 }
 
 #[tonic::async_trait]
-impl<DB> requests::droplet_service_server::DropletService for Droplet<DB>
+impl<DB> requests::droplet_internal_service_server::DropletInternalService for Droplet<DB>
 where
     DB: KeyValueDatabase + Send + Sync + 'static,
     DB::Options: Send + Sync + 'static,
@@ -91,9 +154,14 @@ where
 
     async fn put(&self, request: Request<PutRequest>) -> Result<Response<PutResponse>, Status> {
         let inner = request.into_inner();
-        self.db.put(&inner.key, &inner.value).unwrap();
 
-        Ok(Response::new(PutResponse::default()))
+        match self
+            .put_envelope(&inner.key, ClusterDataEnvelope::new(&inner.value))
+            .await
+        {
+            Ok(()) => Ok(Response::new(PutResponse::default())),
+            Err(e) => Err(Status::internal(format!("{e}"))),
+        }
     }
 
     async fn remove(

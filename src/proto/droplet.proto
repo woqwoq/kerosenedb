@@ -27,10 +27,34 @@ message PutResponse {}
 // Remove
 message RemoveRequest {
   bytes key = 1;
-  bytes envelope = 2;
 }
 message RemoveResponse {}
 
 // Ping
 message PingRequest {}
 message PingResponse {}
+
+service DropletInternalService {
+  rpc GetInternal(GetInternalRequest) returns (GetInternalResponse) {}
+  rpc PutInternal(PutInternalRequest) returns (PutInternalResponse) {}
+  rpc PingInternal(PingInternalRequest) returns (PingInternalResponse) {}
+}
+
+// Get
+message GetInternalRequest {
+  bytes key = 1;
+}
+message GetInternalResponse {
+  optional bytes value = 1;
+}
+
+// Put
+message PutInternalRequest {
+  bytes key = 1;
+  bytes value = 2;
+}
+message PutInternalResponse {}
+
+// Ping
+message PingInternalRequest {}
+message PingInternalResponse {}

@@ -1,10 +1,10 @@
-use std::{array::TryFromSliceError, error::Error};
+use std::{array::TryFromSliceError, error::Error, fmt::Display};
 
 use thiserror::Error;
 use tonic::Status;
 
 #[derive(Error, Debug)]
-pub enum ClusterError<E> {
+pub enum ClusterError<E: Display> {
     #[error("unexpected underlying node instance failure: {0}")]
     NodeFailure(E),
     #[error("the cluster doesn't have any nodes")]
@@ -32,10 +32,10 @@ pub enum ClusterError<E> {
 }
 
 #[derive(Error, Debug)]
-pub enum QuorumError<E> {
-    #[error("a stated quorum hasn't been satisfied while performing a write operation: {0}")]
+pub enum QuorumError<E: Display> {
+    #[error("a stated quorum hasn't been satisfied while performing a write operation: {0:?}")]
     WriteQuorumUnsatisfied(Vec<E>),
-    #[error("a stated quorum hasn't been satisfied while performing a read operation: {0}")]
+    #[error("a stated quorum hasn't been satisfied while performing a read operation: {0:?}")]
     ReadQuorumUnsatisfied(Vec<E>),
 }
 

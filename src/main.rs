@@ -19,11 +19,16 @@ use tonic::transport::Server;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let peers: Vec<SocketAddr> = vec![
+        "[::1]:50051".parse().unwrap(),
+        "[::1]:50052".parse().unwrap(),
+    ];
+
     let server1 = tokio::spawn(async {
         let dir = PathBuf::from("cluster");
         let addr = "[::1]:50051".parse::<SocketAddr>().unwrap();
         let droplet_server: Droplet<BitcaskInstance> =
-            Droplet::new(1, &dir, ClusterOptions::default(), &addr, &[]).unwrap();
+            Droplet::new(1, &dir, ClusterOptions::default(), &addr, &peers).unwrap();
 
         println!("Droplet server listening on {addr}");
 
@@ -38,14 +43,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let server2 = tokio::spawn(async {
         let dir = PathBuf::from("cluster");
         let addr = "[::1]:50052".parse::<SocketAddr>().unwrap();
-        let droplet_server: Droplet<BitcaskInstance> = Droplet::new(
-            2,
-            &dir,
-            ClusterOptions::default(),
-            &addr,
-            &["[::1]:50051".parse::<SocketAddr>().unwrap()],
-        )
-        .unwrap();
+        let droplet_server: Droplet<BitcaskInstance> =
+            Droplet::new(2, &dir, ClusterOptions::default(), &addr, &peers).unwrap();
 
         println!("Droplet server listening on {addr}");
 
