@@ -3,7 +3,7 @@ use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hash};
 use crate::options::DEFAULT_VNODES_PER_SHARD;
 
 // Internal Node Encapsulation
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct HashRingNode<T: Hash + Clone + PartialEq> {
     key: u64,
     node: T,
@@ -18,7 +18,7 @@ impl<T: Hash + Clone + PartialEq> HashRingNode<T> {
 pub type HashRingDefaultBuildHasher = BuildHasherDefault<DefaultHasher>;
 
 // HashRing Data Structure
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct HashRing<T: Hash + Clone + PartialEq, H = HashRingDefaultBuildHasher> {
     vnodes: usize,
     ring: Vec<HashRingNode<T>>,
@@ -268,7 +268,6 @@ mod test {
 
             for i in 0..entries {
                 let nodes = ring.get_node_replicated(&i, 99).unwrap();
-                println!("{nodes:?}");
                 let set: HashSet<&u32> = HashSet::from_iter(nodes.iter());
                 assert_eq!(set.len(), entries as usize);
             }

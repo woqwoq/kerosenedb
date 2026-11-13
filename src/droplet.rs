@@ -2,6 +2,7 @@ use std::{
     collections::HashMap,
     net::SocketAddr,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use bitcask::KeyValueDatabase;
@@ -13,10 +14,10 @@ use tonic::{
 use crate::{
     cluster::SHARD_SUBDIR_FORMAT,
     droplet::requests::{
-        GetRequest, GetResponse, PingRequest, PingResponse, PutInternalRequest, PutRequest,
-        PutResponse, RemoveRequest, RemoveResponse,
+        GetInternalRequest, GetInternalResponse, GetRequest, GetResponse, PingInternalRequest,
+        PingInternalResponse, PingRequest, PingResponse, PutInternalRequest, PutInternalResponse,
+        PutRequest, PutResponse, RemoveRequest, RemoveResponse,
         droplet_internal_service_client::DropletInternalServiceClient,
-        droplet_service_client::DropletServiceClient,
     },
     envelope::ClusterDataEnvelope,
     error::{ClusterError, QuorumError},
@@ -33,10 +34,24 @@ pub struct Droplet<DB: KeyValueDatabase, C = Channel> {
     dir: PathBuf,
     options: ClusterOptions<DB>,
 
-    db: DB,
+    db: Arc<DB>,
     ring: HashRing<SocketAddr>,
     peers: HashMap<SocketAddr, DropletInternalServiceClient<C>>,
     running_address: SocketAddr,
+}
+
+impl<DB: KeyValueDatabase> Clone for Droplet<DB> {
+    fn clone(&self) -> Self {
+        Self {
+            id: self.id,
+            dir: self.dir.clone(),
+            options: self.options.clone(),
+            db: self.db.clone(),
+            ring: self.ring.clone(),
+            peers: self.peers.clone(),
+            running_address: self.running_address,
+        }
+    }
 }
 
 impl<DB: KeyValueDatabase> Droplet<DB> {
@@ -49,7 +64,9 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
     ) -> Result<Self, ClusterError<DB::Error>> {
         let mut dir = dir.to_path_buf();
         dir.push(format!("{SHARD_SUBDIR_FORMAT}{id}"));
-        let db = DB::open(&dir, options.node_options.clone()).map_err(ClusterError::NodeFailure)?;
+        let db = Arc::new(
+            DB::open(&dir, options.node_options.clone()).map_err(ClusterError::NodeFailure)?,
+        );
 
         let mut ring = HashRing::default();
         let mut peers = HashMap::new();
@@ -97,15 +114,6 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         let mut acks = 0usize;
 
         for db_addr in db_ids {
-            if db_addr == self.running_address {
-                match self.db.put(k, &v.encode()) {
-                    Ok(_) => acks += 1,
-                    Err(e) => failures.push(Status::internal(format!("{e}"))),
-                }
-
-                continue;
-            }
-
             let mut db = self
                 .peers
                 .get(&db_addr)
@@ -135,21 +143,13 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
 }
 
 #[tonic::async_trait]
-impl<DB> requests::droplet_internal_service_server::DropletInternalService for Droplet<DB>
+impl<DB> requests::droplet_service_server::DropletService for Droplet<DB>
 where
     DB: KeyValueDatabase + Send + Sync + 'static,
     DB::Options: Send + Sync + 'static,
 {
     async fn get(&self, request: Request<GetRequest>) -> Result<Response<GetResponse>, Status> {
-        let data = self
-            .db
-            .get(&request.into_inner().key)
-            .unwrap()
-            .map(|v| v.into_vec());
-
-        let response = GetResponse { value: data };
-
-        Ok(Response::new(response))
+        todo!("distributed get is not yet implemented")
     }
 
     async fn put(&self, request: Request<PutRequest>) -> Result<Response<PutResponse>, Status> {
@@ -175,5 +175,45 @@ where
 
     async fn ping(&self, _request: Request<PingRequest>) -> Result<Response<PingResponse>, Status> {
         Ok(Response::new(PingResponse::default()))
+    }
+}
+
+#[tonic::async_trait]
+impl<DB> requests::droplet_internal_service_server::DropletInternalService for Droplet<DB>
+where
+    DB: KeyValueDatabase + Send + Sync + 'static,
+    DB::Options: Send + Sync + 'static,
+{
+    async fn get_internal(
+        &self,
+        request: Request<GetInternalRequest>,
+    ) -> Result<Response<GetInternalResponse>, Status> {
+        let inner = request.into_inner();
+
+        match self.db.get(&inner.key) {
+            Ok(value) => Ok(Response::new(GetInternalResponse {
+                value: value.map(|v| v.into_vec()),
+            })),
+            Err(e) => Err(Status::internal(format!("{e}"))),
+        }
+    }
+
+    async fn put_internal(
+        &self,
+        request: Request<PutInternalRequest>,
+    ) -> Result<Response<PutInternalResponse>, Status> {
+        let inner = request.into_inner();
+
+        match self.db.put(&inner.key, &inner.value) {
+            Ok(()) => Ok(Response::new(PutInternalResponse::default())),
+            Err(e) => Err(Status::internal(format!("{e}"))),
+        }
+    }
+
+    async fn ping_internal(
+        &self,
+        _: Request<PingInternalRequest>,
+    ) -> Result<Response<PingInternalResponse>, Status> {
+        Ok(Response::new(PingInternalResponse::default()))
     }
 }
