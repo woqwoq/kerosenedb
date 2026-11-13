@@ -2,10 +2,14 @@ use std::{
     collections::HashMap,
     net::SocketAddr,
     path::{Path, PathBuf},
+    str::FromStr,
 };
 
 use bitcask::KeyValueDatabase;
-use tonic::{Request, Response, Status, transport::Channel};
+use tonic::{
+    Request, Response, Status,
+    transport::{Channel, Endpoint, Uri},
+};
 
 use crate::{
     cluster::SHARD_SUBDIR_FORMAT,
@@ -39,18 +43,29 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         dir: &Path,
         options: ClusterOptions<DB>,
         running_address: &SocketAddr,
+        startup_peers: &[SocketAddr],
     ) -> Result<Self, ClusterError<DB::Error>> {
         let mut dir = dir.to_path_buf();
         dir.push(format!("{SHARD_SUBDIR_FORMAT}{id}"));
         let db = DB::open(&dir, options.node_options.clone()).map_err(ClusterError::NodeFailure)?;
+
+        let mut ring = HashRing::default();
+        let mut peers = HashMap::new();
+        for peer in startup_peers {
+            ring.add_node(*peer);
+            let channel = Endpoint::from_shared(format!("http://{}", peer))
+                .unwrap()
+                .connect_lazy();
+            peers.insert(*peer, DropletServiceClient::new(channel));
+        }
 
         Ok(Self {
             id,
             dir,
             options,
             db,
-            ring: HashRing::default(),
-            peers: HashMap::default(),
+            ring,
+            peers,
             running_address: *running_address,
         })
     }

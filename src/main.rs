@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{net::SocketAddr, path::PathBuf};
 
 use bitcask::{
     BitcaskInstance,
@@ -19,11 +19,33 @@ use tonic::transport::Server;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let server = tokio::spawn(async {
+    let server1 = tokio::spawn(async {
         let dir = PathBuf::from("cluster");
-        let addr = "[::1]:50051".parse().unwrap();
+        let addr = "[::1]:50051".parse::<SocketAddr>().unwrap();
         let droplet_server: Droplet<BitcaskInstance> =
-            Droplet::new(1, &dir, ClusterOptions::default(), &addr).unwrap();
+            Droplet::new(1, &dir, ClusterOptions::default(), &addr, &[]).unwrap();
+
+        println!("Droplet server listening on {addr}");
+
+        Server::builder()
+            .add_service(DropletServiceServer::new(droplet_server))
+            .serve(addr)
+            .await
+            .unwrap();
+    });
+    std::thread::sleep(std::time::Duration::from_secs(2));
+
+    let server2 = tokio::spawn(async {
+        let dir = PathBuf::from("cluster");
+        let addr = "[::1]:50052".parse::<SocketAddr>().unwrap();
+        let droplet_server: Droplet<BitcaskInstance> = Droplet::new(
+            2,
+            &dir,
+            ClusterOptions::default(),
+            &addr,
+            &["[::1]:50051".parse::<SocketAddr>().unwrap()],
+        )
+        .unwrap();
 
         println!("Droplet server listening on {addr}");
 
@@ -34,7 +56,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap();
     });
 
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    std::thread::sleep(std::time::Duration::from_secs(2));
 
     let mut client = DropletServiceClient::connect("http://[::1]:50051").await?;
 
@@ -62,7 +84,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
-    server.abort();
+    server1.abort();
+    server2.abort();
 
     Ok(())
 }

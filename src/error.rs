@@ -1,6 +1,7 @@
-use std::array::TryFromSliceError;
+use std::{array::TryFromSliceError, error::Error};
 
 use thiserror::Error;
+use tonic::Status;
 
 #[derive(Error, Debug)]
 pub enum ClusterError<E> {
@@ -20,6 +21,14 @@ pub enum ClusterError<E> {
     ClusterDataEnvelopeError(#[from] ClusterDataEnvelopeError),
     #[error("unexpected error during a read-patch of an inconsistent node: {0}")]
     ReadPatchError(E),
+
+    // Networking & gRPC
+    #[error("error establishing connection to a peer: {0}")]
+    ClientConnectionError(Box<dyn Error>),
+    #[error("error while performing an operation on a peer node: {0}")]
+    PeerOperationError(Status),
+    #[error("a peer node hasn't answered a ping. it is likely unhealthy")]
+    PeerNotHealthy(Status),
 }
 
 #[derive(Error, Debug)]
