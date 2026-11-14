@@ -5,7 +5,7 @@ use kerosenedb::{
     droplet::{
         Droplet,
         requests::{
-            PutRequest, droplet_internal_service_server::DropletInternalServiceServer,
+            GetRequest, PutRequest, droplet_internal_service_server::DropletInternalServiceServer,
             droplet_service_client::DropletServiceClient,
             droplet_service_server::DropletServiceServer,
         },
@@ -72,7 +72,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut client = DropletServiceClient::connect("http://[::1]:50051").await?;
 
-    for i in 0..10u32 {
+    for i in 0..1000u32 {
         let request = tonic::Request::new(PutRequest {
             key: Vec::from(&i.to_be_bytes()),
             value: Vec::from(&i.to_be_bytes()),
@@ -81,6 +81,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let response = client.put(request).await?;
 
         assert_eq!(response.metadata().get("grpc-status").unwrap(), "0");
+    }
+
+    for i in 0..1000u32 {
+        let request = tonic::Request::new(GetRequest {
+            key: Vec::from(&i.to_be_bytes()),
+        });
+
+        let response = client.get(request).await?;
+
+        assert_eq!(response.metadata().get("grpc-status").unwrap(), "0");
+        assert_eq!(
+            response.into_inner().value.unwrap(),
+            Vec::from(&i.to_be_bytes())
+        );
     }
 
     server1.abort();
