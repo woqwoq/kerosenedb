@@ -13,21 +13,17 @@ use tonic::{
 
 use crate::{
     cluster::SHARD_SUBDIR_FORMAT,
-    droplet::requests::{
-        GetInternalRequest, GetInternalResponse, GetRequest, GetResponse, PingInternalRequest,
-        PingInternalResponse, PingRequest, PingResponse, PutInternalRequest, PutInternalResponse,
-        PutRequest, PutResponse, RemoveRequest, RemoveResponse,
-        droplet_internal_service_client::DropletInternalServiceClient,
-    },
     envelope::ClusterDataEnvelope,
     error::{ClusterError, QuorumError},
     options::ClusterOptions,
     ring::HashRing,
+    transport::transport_types::{
+        self, GetInternalRequest, GetInternalResponse, GetRequest, GetResponse,
+        PingInternalRequest, PingInternalResponse, PingRequest, PingResponse, PutInternalRequest,
+        PutInternalResponse, PutRequest, PutResponse, RemoveRequest, RemoveResponse,
+        droplet_internal_service_client::DropletInternalServiceClient,
+    },
 };
-
-pub mod requests {
-    tonic::include_proto!("kerosenedb.droplet");
-}
 
 pub struct Droplet<DB: KeyValueDatabase, C = Channel> {
     id: usize,
@@ -273,7 +269,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
 }
 
 #[tonic::async_trait]
-impl<DB> requests::droplet_service_server::DropletService for Droplet<DB>
+impl<DB> transport_types::droplet_service_server::DropletService for Droplet<DB>
 where
     DB: KeyValueDatabase + Send + Sync + 'static,
     DB::Options: Send + Sync + 'static,
@@ -322,7 +318,7 @@ where
 }
 
 #[tonic::async_trait]
-impl<DB> requests::droplet_internal_service_server::DropletInternalService for Droplet<DB>
+impl<DB> transport_types::droplet_internal_service_server::DropletInternalService for Droplet<DB>
 where
     DB: KeyValueDatabase + Send + Sync + 'static,
     DB::Options: Send + Sync + 'static,

@@ -2,15 +2,12 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use bitcask::BitcaskInstance;
 use kerosenedb::{
-    droplet::{
-        Droplet,
-        requests::{
-            GetRequest, PutRequest, droplet_internal_service_server::DropletInternalServiceServer,
-            droplet_service_client::DropletServiceClient,
-            droplet_service_server::DropletServiceServer,
-        },
-    },
+    droplet::Droplet,
     options::{ClusterOptions, ClusterQuorum},
+    transport::transport_types::{
+        GetRequest, PutRequest, droplet_internal_service_server::DropletInternalServiceServer,
+        droplet_service_client::DropletServiceClient, droplet_service_server::DropletServiceServer,
+    },
 };
 use tonic::transport::Server;
 

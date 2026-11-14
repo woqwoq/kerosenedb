@@ -1,0 +1,218 @@
+use std::net::SocketAddr;
+
+use tonic::{
+    Request, Status,
+    transport::{Channel, Endpoint},
+};
+
+use crate::{
+    error::TransportError,
+    transport::transport_types::{
+        GetInternalRequest, PingInternalRequest, PutInternalRequest,
+        droplet_internal_service_client::DropletInternalServiceClient,
+    },
+};
+
+pub mod transport_types {
+    tonic::include_proto!("kerosenedb.droplet");
+}
+
+pub struct DropletInternalServiceClientWrapper<C = Channel> {
+    inner: DropletInternalServiceClient<C>,
+}
+
+impl DropletInternalServiceClientWrapper {
+    pub fn connect_lazy(target_addr: &SocketAddr) -> Result<Self, TransportError> {
+        Ok(Self {
+            inner: DropletInternalServiceClient::new(
+                Endpoint::from_shared(Self::socket_addr_to_url(target_addr))
+                    .map_err(TransportError::EndpointConversion)?
+                    .connect_lazy(),
+            ),
+        })
+    }
+
+    fn socket_addr_to_url(addr: &SocketAddr) -> String {
+        format!("http://{}", addr)
+    }
+
+    fn build_get_internal_request(key: &[u8]) -> Request<GetInternalRequest> {
+        Request::new(GetInternalRequest { key: key.to_vec() })
+    }
+
+    fn build_put_internal_request(key: &[u8], value: &[u8]) -> Request<PutInternalRequest> {
+        Request::new(PutInternalRequest {
+            key: key.to_vec(),
+            value: value.to_vec(),
+        })
+    }
+
+    fn build_ping_internal_request() -> Request<PingInternalRequest> {
+        Request::new(PingInternalRequest::default())
+    }
+
+    pub async fn get(&self, key: &[u8]) -> Result<Option<Box<[u8]>>, Status> {
+        self.inner
+            .clone()
+            .get_internal(Self::build_get_internal_request(key))
+            .await
+            .map(|response| response.into_inner().value.map(|v| v.into_boxed_slice()))
+    }
+
+    pub async fn put(&self, key: &[u8], value: &[u8]) -> Result<(), Status> {
+        self.inner
+            .clone()
+            .put_internal(Self::build_put_internal_request(key, value))
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn ping(&self) -> Result<(), Status> {
+        self.inner
+            .clone()
+            .ping_internal(Self::build_ping_internal_request())
+            .await
+            .map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use std::net::SocketAddr;
+
+    use bitcask::BitcaskInstance;
+    use tokio::task::JoinHandle;
+    use tonic::{
+        Request,
+        transport::{Server, server::TcpIncoming},
+    };
+
+    use crate::{
+        droplet::Droplet,
+        options::ClusterOptions,
+        transport::{
+            DropletInternalServiceClientWrapper,
+            transport_types::{
+                GetInternalRequest, PingInternalRequest, PutInternalRequest,
+                droplet_internal_service_server::DropletInternalServiceServer,
+                droplet_service_server::DropletServiceServer,
+            },
+        },
+    };
+
+    async fn start_droplet(addr: &SocketAddr) -> (SocketAddr, JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let incoming = TcpIncoming::from(listener);
+
+        (
+            addr,
+            tokio::spawn(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let droplet_server: Droplet<BitcaskInstance> =
+                    Droplet::new(1, dir.path(), ClusterOptions::default(), &addr, &[]).unwrap();
+
+                println!("Droplet server listening on {addr}");
+
+                Server::builder()
+                    .add_service(DropletServiceServer::new(droplet_server.clone()))
+                    .add_service(DropletInternalServiceServer::new(droplet_server))
+                    .serve_with_incoming(incoming)
+                    .await
+                    .unwrap();
+            }),
+        )
+    }
+
+    #[test]
+    fn socket_addr_to_url() {
+        let addr = "[::1]:50051";
+        let socket_addr: SocketAddr = addr.parse().unwrap();
+
+        assert_eq!(
+            DropletInternalServiceClientWrapper::socket_addr_to_url(&socket_addr),
+            format!("http://{addr}")
+        );
+    }
+
+    #[tokio::test]
+    async fn connect_lazy() {
+        assert!(
+            DropletInternalServiceClientWrapper::connect_lazy(&"[::1]:50051".parse().unwrap())
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn build_get_internal_request() {
+        assert_eq!(
+            DropletInternalServiceClientWrapper::build_get_internal_request(b"hello world")
+                .into_inner(),
+            Request::new(GetInternalRequest {
+                key: b"hello world".to_vec()
+            })
+            .into_inner()
+        );
+    }
+
+    #[test]
+    fn build_put_internal_request() {
+        assert_eq!(
+            DropletInternalServiceClientWrapper::build_put_internal_request(
+                b"hello world",
+                b"bye world"
+            )
+            .into_inner(),
+            Request::new(PutInternalRequest {
+                key: b"hello world".to_vec(),
+                value: b"bye world".to_vec()
+            })
+            .into_inner()
+        );
+    }
+
+    #[test]
+    fn build_ping_internal_request() {
+        assert_eq!(
+            DropletInternalServiceClientWrapper::build_ping_internal_request().into_inner(),
+            Request::new(PingInternalRequest::default()).into_inner()
+        );
+    }
+
+    #[tokio::test]
+    async fn ping() {
+        let (addr, _droplet) = start_droplet(&"[::1]:0".parse().unwrap()).await;
+        let client = DropletInternalServiceClientWrapper::connect_lazy(&addr).unwrap();
+
+        assert!(client.ping().await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn put() {
+        let (addr, _droplet) = start_droplet(&"[::1]:0".parse().unwrap()).await;
+        let client = DropletInternalServiceClientWrapper::connect_lazy(&addr).unwrap();
+
+        for i in 0..100u32 {
+            assert!(client.put(&i.to_be_bytes(), &i.to_be_bytes()).await.is_ok());
+        }
+    }
+
+    #[tokio::test]
+    async fn get() {
+        let (addr, _droplet) = start_droplet(&"[::1]:0".parse().unwrap()).await;
+        let client = DropletInternalServiceClientWrapper::connect_lazy(&addr).unwrap();
+
+        assert!(client.get(&0u32.to_be_bytes()).await.unwrap().is_none());
+
+        for i in 0..100u32 {
+            assert!(client.put(&i.to_be_bytes(), &i.to_be_bytes()).await.is_ok());
+        }
+
+        for i in 0..100u32 {
+            assert_eq!(
+                client.get(&i.to_be_bytes()).await.unwrap().unwrap(),
+                Box::from(i.to_be_bytes())
+            );
+        }
+    }
+}

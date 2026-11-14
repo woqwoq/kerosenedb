@@ -46,3 +46,9 @@ pub enum ClusterDataEnvelopeError {
     #[error("unsufficient size of the data evenlope")]
     UndersizedEnvelopeHeader,
 }
+
+#[derive(Error, Debug)]
+pub enum TransportError {
+    #[error("error converting shared bytes into an endpoint")]
+    EndpointConversion(tonic::transport::Error),
+}
