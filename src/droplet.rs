@@ -114,6 +114,16 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         let mut acks = 0usize;
 
         for db_addr in db_ids {
+            // When the current node (coordinator) is one of the replicas we do a local write
+            if db_addr == self.running_address {
+                match self.db.put(k, &v.encode()) {
+                    Ok(()) => acks += 1,
+                    Err(e) => failures.push(Status::internal(format!("{e}"))),
+                }
+                continue;
+            }
+
+            // Otherwise we do a network call through an internal service
             let mut db = self
                 .peers
                 .get(&db_addr)
@@ -168,9 +178,15 @@ where
         &self,
         request: Request<RemoveRequest>,
     ) -> Result<Response<RemoveResponse>, Status> {
-        self.db.remove(&request.into_inner().key).unwrap();
+        let inner = request.into_inner();
 
-        Ok(Response::new(RemoveResponse::default()))
+        match self
+            .put_envelope(&inner.key, ClusterDataEnvelope::tombstone())
+            .await
+        {
+            Ok(()) => Ok(Response::new(RemoveResponse::default())),
+            Err(e) => Err(Status::internal(format!("{e}"))),
+        }
     }
 
     async fn ping(&self, _request: Request<PingRequest>) -> Result<Response<PingResponse>, Status> {
