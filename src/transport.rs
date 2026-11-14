@@ -17,6 +17,7 @@ pub mod transport_types {
     tonic::include_proto!("kerosenedb.droplet");
 }
 
+#[derive(Clone)]
 pub struct DropletInternalServiceClientWrapper<C = Channel> {
     inner: DropletInternalServiceClient<C>,
 }

@@ -6,10 +6,7 @@ use std::{
 };
 
 use bitcask::KeyValueDatabase;
-use tonic::{
-    Request, Response, Status,
-    transport::{Channel, Endpoint},
-};
+use tonic::{Request, Response, Status, transport::Channel};
 
 use crate::{
     cluster::SHARD_SUBDIR_FORMAT,
@@ -17,11 +14,14 @@ use crate::{
     error::{ClusterError, QuorumError},
     options::ClusterOptions,
     ring::HashRing,
-    transport::transport_types::{
-        self, GetInternalRequest, GetInternalResponse, GetRequest, GetResponse,
-        PingInternalRequest, PingInternalResponse, PingRequest, PingResponse, PutInternalRequest,
-        PutInternalResponse, PutRequest, PutResponse, RemoveRequest, RemoveResponse,
-        droplet_internal_service_client::DropletInternalServiceClient,
+    transport::{
+        DropletInternalServiceClientWrapper,
+        transport_types::{
+            self, GetInternalRequest, GetInternalResponse, GetRequest, GetResponse,
+            PingInternalRequest, PingInternalResponse, PingRequest, PingResponse,
+            PutInternalRequest, PutInternalResponse, PutRequest, PutResponse, RemoveRequest,
+            RemoveResponse,
+        },
     },
 };
 
@@ -32,7 +32,7 @@ pub struct Droplet<DB: KeyValueDatabase, C = Channel> {
 
     db: Arc<DB>,
     ring: HashRing<SocketAddr>,
-    peers: HashMap<SocketAddr, DropletInternalServiceClient<C>>,
+    peers: HashMap<SocketAddr, DropletInternalServiceClientWrapper<C>>,
     running_address: SocketAddr,
 }
 
@@ -66,12 +66,14 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
 
         let mut ring = HashRing::default();
         let mut peers = HashMap::new();
-        for peer in startup_peers {
-            ring.add_node(*peer);
-            let channel = Endpoint::from_shared(format!("http://{}", peer))
-                .unwrap()
-                .connect_lazy();
-            peers.insert(*peer, DropletInternalServiceClient::new(channel));
+
+        // TODO: Remove Unwrap
+        for peer_addr in startup_peers {
+            ring.add_node(*peer_addr);
+            peers.insert(
+                *peer_addr,
+                DropletInternalServiceClientWrapper::connect_lazy(peer_addr).unwrap(),
+            );
         }
 
         Ok(Self {
@@ -120,18 +122,13 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
             }
 
             // Otherwise we do a network call through an internal service
-            let mut db = self
+            let db = self
                 .peers
                 .get(&db_addr)
                 .ok_or(ClusterError::RingNotSynchronized)?
                 .clone();
 
-            let put_request = Request::new(PutInternalRequest {
-                key: k.to_vec(),
-                value: v.encode(),
-            });
-
-            match db.put_internal(put_request).await {
+            match db.put(k, &v.encode()).await {
                 Ok(_) => acks += 1,
                 Err(e) => failures.push(e),
             };
@@ -175,18 +172,14 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
             }
 
             // Otherwise we do a network call through an internal service
-            let mut db = self
+            let db = self
                 .peers
                 .get(&db_addr)
                 .ok_or(ClusterError::RingNotSynchronized)?
                 .clone();
 
-            let req = Request::new(GetInternalRequest { key: k.to_vec() });
-
-            match db.get_internal(req).await {
-                Ok(v) => {
-                    retrieved.push((db_addr, v.into_inner().value.map(|v| v.into_boxed_slice())))
-                }
+            match db.get(k).await {
+                Ok(v) => retrieved.push((db_addr, v)),
                 Err(e) => failures.push(e),
             };
         }
@@ -250,17 +243,12 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         newest: &ClusterDataEnvelope,
     ) -> Result<(), ClusterError<Status>> {
         for db_to_patch in dbs_to_patch {
-            let Some(mut db) = self.peers.get(db_to_patch).cloned() else {
+            let Some(db) = self.peers.get(db_to_patch) else {
                 continue;
             };
 
-            let req = Request::new(PutInternalRequest {
-                key: k.to_vec(),
-                value: newest.encode(),
-            });
-
             let _ = db
-                .put_internal(req)
+                .put(k, &newest.encode())
                 .await
                 .map_err(ClusterError::ReadPatchError);
         }
@@ -268,6 +256,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
     }
 }
 
+// Customer-Facing Droplet Service API
 #[tonic::async_trait]
 impl<DB> transport_types::droplet_service_server::DropletService for Droplet<DB>
 where
@@ -317,6 +306,7 @@ where
     }
 }
 
+// Internal Droplet Service Implementation
 #[tonic::async_trait]
 impl<DB> transport_types::droplet_internal_service_server::DropletInternalService for Droplet<DB>
 where
