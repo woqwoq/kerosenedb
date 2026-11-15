@@ -1,12 +1,13 @@
-use std::{array::TryFromSliceError, error::Error, fmt::Display};
+use std::{array::TryFromSliceError, fmt::Display, io::ErrorKind, net::AddrParseError};
 
 use thiserror::Error;
-use tonic::Status;
 
 #[derive(Error, Debug)]
 pub enum ClusterError<E: Display> {
-    #[error("unexpected underlying node instance failure: {0}")]
-    NodeFailure(E),
+    #[error("unexpected error while starting a storage engine: {0}")]
+    EngineStartupFailure(E),
+    #[error("unexpected error while starting up a droplet: {0}")]
+    DropletStartupFailure(E),
     #[error("the cluster doesn't have any nodes")]
     EmptyCluster,
     #[error("the hashring is not synchronized to the node vector")]
@@ -21,14 +22,20 @@ pub enum ClusterError<E: Display> {
     ClusterDataEnvelopeError(#[from] ClusterDataEnvelopeError),
     #[error("unexpected error during a read-patch of an inconsistent node: {0}")]
     ReadPatchError(E),
+    #[error("unexpected network error: {0}")]
+    NetworkError(#[from] NetworkError),
+}
 
-    // Networking & gRPC
-    #[error("error establishing connection to a peer: {0}")]
-    ClientConnectionError(Box<dyn Error>),
-    #[error("error while performing an operation on a peer node: {0}")]
-    PeerOperationError(Status),
-    #[error("a peer node hasn't answered a ping. it is likely unhealthy")]
-    PeerNotHealthy(Status),
+#[derive(Error, Debug)]
+pub enum NetworkError {
+    #[error("failed to parse the socket address: {0}")]
+    InvalidSocketAddressFormat(#[from] AddrParseError),
+    #[error("requested address is out of the vector bounds")] // Not expected
+    AddressOutOfBounds,
+    #[error("unexpected error while performing network IO: {0}")]
+    IO(ErrorKind),
+    #[error("error converting shared bytes into an endpoint")]
+    EndpointConversion(tonic::transport::Error),
 }
 
 #[derive(Error, Debug)]
@@ -45,10 +52,4 @@ pub enum ClusterDataEnvelopeError {
     Conversion(#[from] TryFromSliceError),
     #[error("unsufficient size of the data evenlope")]
     UndersizedEnvelopeHeader,
-}
-
-#[derive(Error, Debug)]
-pub enum TransportError {
-    #[error("error converting shared bytes into an endpoint")]
-    EndpointConversion(tonic::transport::Error),
 }

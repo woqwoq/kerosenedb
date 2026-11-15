@@ -17,7 +17,7 @@ use crate::{
         },
     },
     envelope::ClusterDataEnvelope,
-    error::{ClusterError, QuorumError},
+    error::{ClusterError, NetworkError, QuorumError},
     options::ClusterOptions,
     ring::{HashRing, HashRingDefaultBuildHasher},
 };
@@ -27,12 +27,29 @@ pub const DEFAULT_SHARD_FACTOR: usize = 3;
 
 pub struct LocalCluster<C = Channel> {
     dir: PathBuf,
-    handles: Vec<JoinHandle<()>>,
 
+    handles: Vec<JoinHandle<()>>,
     clients: Vec<DropletServiceClientWrapper<C>>,
 }
 
 impl LocalCluster {
+    pub fn get_available_addresses(n: usize) -> Result<Vec<SocketAddr>, NetworkError> {
+        let free_port: SocketAddr = "[::1]:0"
+            .parse()
+            .map_err(NetworkError::InvalidSocketAddressFormat)?;
+
+        let mut available_addresses: Vec<SocketAddr> = Vec::new();
+        for _ in 0..n {
+            let listener = TcpListener::bind(free_port).map_err(|e| NetworkError::IO(e.kind()))?;
+            available_addresses.push(
+                listener
+                    .local_addr()
+                    .map_err(|e| NetworkError::IO(e.kind()))?,
+            );
+        }
+
+        Ok(available_addresses)
+    }
     pub fn start<DB>(
         dir: &Path,
         options: ClusterOptions<DB>,
@@ -45,28 +62,22 @@ impl LocalCluster {
         let mut handles = Vec::with_capacity(options.sharding_factor);
         let mut clients = Vec::with_capacity(options.sharding_factor);
 
-        let free_port: SocketAddr = "[::1]:0".parse().unwrap();
-
-        let mut available_addresses: Vec<SocketAddr> = Vec::new();
-        for _ in 0..options.sharding_factor {
-            let listener = TcpListener::bind(free_port).unwrap();
-            available_addresses.push(listener.local_addr().unwrap());
-        }
+        let available_addresses = Self::get_available_addresses(options.sharding_factor)?;
 
         for i in 0..options.sharding_factor {
             let mut path = root_base.clone();
             path.push(format!("{SHARD_SUBDIR_FORMAT}{i}"));
 
-            let addr = *available_addresses.get(i).unwrap();
+            let addr = *available_addresses
+                .get(i)
+                .ok_or(NetworkError::AddressOutOfBounds)?;
             let peers = available_addresses.clone();
             let options_c = options.clone();
             let dir_c = dir.to_path_buf();
 
+            let droplet_server = Droplet::new(i, &dir_c, options_c, &addr, &peers)?;
+
             handles.push(tokio::spawn(async move {
-                let droplet_server = Droplet::new(i, &dir_c, options_c, &addr, &peers).unwrap();
-
-                println!("Droplet server listening on {addr}");
-
                 Server::builder()
                     .add_service(DropletServiceServer::new(droplet_server.clone()))
                     .add_service(DropletInternalServiceServer::new(droplet_server))
@@ -75,10 +86,11 @@ impl LocalCluster {
                     .unwrap();
             }));
 
-            clients.push(
-                DropletServiceClientWrapper::connect_lazy(available_addresses.get(i).unwrap())
-                    .unwrap(),
-            );
+            clients.push(DropletServiceClientWrapper::connect_lazy(
+                available_addresses
+                    .get(i)
+                    .ok_or(NetworkError::AddressOutOfBounds)?,
+            )?);
         }
 
         Ok(Self {
@@ -92,7 +104,6 @@ impl LocalCluster {
 pub struct ShardedDBCluster<DB: KeyValueDatabase> {
     shards: Vec<DB>,
     ring: HashRing<usize>,
-    dir: PathBuf,
     options: ClusterOptions<DB>,
 }
 
@@ -112,14 +123,13 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
             ring.add_node(i);
             shards.push(
                 KeyValueDatabase::open(&path, options.node_options.clone())
-                    .map_err(ClusterError::NodeFailure)?,
+                    .map_err(ClusterError::EngineStartupFailure)?,
             );
         }
 
         Ok(Self {
             shards,
             ring,
-            dir: dir.to_path_buf(),
             options,
         })
     }
@@ -296,250 +306,292 @@ impl<DB: KeyValueDatabase> ShardedDBCluster<DB> {
 
 #[cfg(test)]
 mod test {
-    use bitcask::{BitcaskInstance, KeyValueDatabase};
+    mod in_process_cluster {
+        use bitcask::{BitcaskInstance, KeyValueDatabase};
 
-    use crate::{
-        cluster::ShardedDBCluster,
-        envelope::ClusterDataEnvelope,
-        error::ClusterError,
-        options::{ClusterOptions, DEFAULT_SHARDING_FACTOR, DEFAULT_VNODES_PER_SHARD},
-    };
+        use crate::{
+            cluster::ShardedDBCluster,
+            envelope::ClusterDataEnvelope,
+            error::ClusterError,
+            options::{ClusterOptions, DEFAULT_SHARDING_FACTOR, DEFAULT_VNODES_PER_SHARD},
+        };
 
-    #[test]
-    fn new() {
-        let dir = tempfile::tempdir().unwrap();
-        let options = ClusterOptions::default();
-        let cluster: ShardedDBCluster<BitcaskInstance> =
-            ShardedDBCluster::new(dir.path(), options).unwrap();
+        #[test]
+        fn new() {
+            let dir = tempfile::tempdir().unwrap();
+            let options = ClusterOptions::default();
+            let cluster: ShardedDBCluster<BitcaskInstance> =
+                ShardedDBCluster::new(dir.path(), options).unwrap();
 
-        assert_eq!(
-            cluster.ring.len(),
-            DEFAULT_SHARDING_FACTOR * DEFAULT_VNODES_PER_SHARD
-        );
-        assert_eq!(cluster.shards.len(), DEFAULT_SHARDING_FACTOR);
-        assert_eq!(&cluster.dir, dir.path());
-    }
-
-    #[test]
-    fn get_put_err_on_empty() {
-        let dir = tempfile::tempdir().unwrap();
-        let options = ClusterOptions::default().sharding_factor(0);
-        let cluster: ShardedDBCluster<BitcaskInstance> =
-            ShardedDBCluster::new(dir.path(), options).unwrap();
-
-        assert!(matches!(
-            cluster.put(b"1", b"1"),
-            Err(ClusterError::EmptyCluster)
-        ));
-
-        assert!(matches!(cluster.get(b"1"), Err(ClusterError::EmptyCluster)));
-    }
-
-    #[test]
-    fn get_put_err_on_unsync() {
-        let dir = tempfile::tempdir().unwrap();
-        let options = ClusterOptions::default();
-        let mut cluster: ShardedDBCluster<BitcaskInstance> =
-            ShardedDBCluster::new(dir.path(), options).unwrap();
-
-        // Remove second shard to ensure unsync between the hashring state and the actual nodes stored
-        cluster.shards.remove(2);
-
-        assert!(matches!(
-            cluster.put(b"3", b"3"),
-            Err(ClusterError::RingNotSynchronized)
-        ));
-
-        assert!(matches!(
-            cluster.get(b"3"),
-            Err(ClusterError::RingNotSynchronized)
-        ));
-    }
-
-    #[test]
-    fn get_put_ok() {
-        let dir = tempfile::tempdir().unwrap();
-        let options = ClusterOptions::default();
-        let cluster: ShardedDBCluster<BitcaskInstance> =
-            ShardedDBCluster::new(dir.path(), options).unwrap();
-
-        for i in 0..10000u32 {
-            assert!(
-                cluster
-                    .put(format!("{i}").as_bytes(), format!("{i}").as_bytes())
-                    .is_ok()
-            );
-        }
-
-        for i in 0..10000u32 {
             assert_eq!(
-                cluster.get(format!("{i}").as_bytes()).unwrap(),
-                Some(Box::from(format!("{i}").as_bytes())),
+                cluster.ring.len(),
+                DEFAULT_SHARDING_FACTOR * DEFAULT_VNODES_PER_SHARD
             );
+            assert_eq!(cluster.shards.len(), DEFAULT_SHARDING_FACTOR);
         }
-    }
 
-    #[test]
-    fn put_replicated() {
-        let dir = tempfile::tempdir().unwrap();
-        let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
-        let w_quorum = options.cluster_quorum.w_quorum;
-        let cluster: ShardedDBCluster<BitcaskInstance> =
-            ShardedDBCluster::new(dir.path(), options).unwrap();
+        #[test]
+        fn get_put_err_on_empty() {
+            let dir = tempfile::tempdir().unwrap();
+            let options = ClusterOptions::default().sharding_factor(0);
+            let cluster: ShardedDBCluster<BitcaskInstance> =
+                ShardedDBCluster::new(dir.path(), options).unwrap();
 
-        for i in 0..10000u32 {
+            assert!(matches!(
+                cluster.put(b"1", b"1"),
+                Err(ClusterError::EmptyCluster)
+            ));
+
+            assert!(matches!(cluster.get(b"1"), Err(ClusterError::EmptyCluster)));
+        }
+
+        #[test]
+        fn get_put_err_on_unsync() {
+            let dir = tempfile::tempdir().unwrap();
+            let options = ClusterOptions::default();
+            let mut cluster: ShardedDBCluster<BitcaskInstance> =
+                ShardedDBCluster::new(dir.path(), options).unwrap();
+
+            // Remove second shard to ensure unsync between the hashring state and the actual nodes stored
+            cluster.shards.remove(2);
+
+            assert!(matches!(
+                cluster.put(b"3", b"3"),
+                Err(ClusterError::RingNotSynchronized)
+            ));
+
+            assert!(matches!(
+                cluster.get(b"3"),
+                Err(ClusterError::RingNotSynchronized)
+            ));
+        }
+
+        #[test]
+        fn get_put_ok() {
+            let dir = tempfile::tempdir().unwrap();
+            let options = ClusterOptions::default();
+            let cluster: ShardedDBCluster<BitcaskInstance> =
+                ShardedDBCluster::new(dir.path(), options).unwrap();
+
+            for i in 0..10000u32 {
+                assert!(
+                    cluster
+                        .put(format!("{i}").as_bytes(), format!("{i}").as_bytes())
+                        .is_ok()
+                );
+            }
+
+            for i in 0..10000u32 {
+                assert_eq!(
+                    cluster.get(format!("{i}").as_bytes()).unwrap(),
+                    Some(Box::from(format!("{i}").as_bytes())),
+                );
+            }
+        }
+
+        #[test]
+        fn put_replicated() {
+            let dir = tempfile::tempdir().unwrap();
+            let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
+            let w_quorum = options.cluster_quorum.w_quorum;
+            let cluster: ShardedDBCluster<BitcaskInstance> =
+                ShardedDBCluster::new(dir.path(), options).unwrap();
+
+            for i in 0..10000u32 {
+                assert!(
+                    cluster
+                        .put(format!("{i}").as_bytes(), format!("{i}").as_bytes())
+                        .is_ok()
+                );
+            }
+
+            // Make sure at least w_quorum nodes contain every value
+            for i in 0..10000u32 {
+                assert!(
+                    cluster
+                        .shards
+                        .iter()
+                        .map(|s| s.contains(format!("{i}").as_bytes()))
+                        .filter(|v| *v)
+                        .count()
+                        >= w_quorum
+                );
+            }
+
+            let n: usize = cluster.shards.iter().map(|shard| shard.len()).sum();
+            assert!(n >= 10000 * w_quorum);
+        }
+
+        #[test]
+        fn get_replicated() {
+            let dir = tempfile::tempdir().unwrap();
+            let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
+            let cluster: ShardedDBCluster<BitcaskInstance> =
+                ShardedDBCluster::new(dir.path(), options).unwrap();
+
+            for i in 0..10000u32 {
+                assert!(
+                    cluster
+                        .put(format!("{i}").as_bytes(), format!("{i}").as_bytes())
+                        .is_ok()
+                );
+            }
+
+            // Make sure every node succeeds the read
+            for i in 0..10000u32 {
+                assert_eq!(
+                    cluster.get(format!("{i}").as_bytes()).unwrap(),
+                    Some(Box::from(format!("{i}").as_bytes()))
+                );
+            }
+        }
+
+        #[test]
+        fn get_replicated_missing() {
+            let dir = tempfile::tempdir().unwrap();
+            let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
+            let cluster: ShardedDBCluster<BitcaskInstance> =
+                ShardedDBCluster::new(dir.path(), options).unwrap();
+
+            // Make sure when an engine returns None, we handle it properly
+            assert!(cluster.get(b"1").unwrap().is_none());
+
+            // Add an entry
+            assert!(cluster.put(b"1", b"1").is_ok());
+
+            // Remove an entry (add a tombstone envelope)
+            assert!(cluster.remove(b"1").is_ok());
+            // Make sure tombstone envelope is handled
+            assert!(cluster.get(b"1").unwrap().is_none());
+        }
+
+        #[test]
+        fn get_replicated_inconsistent_is_repaired() {
+            let dir = tempfile::tempdir().unwrap();
+            let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
+            let cluster: ShardedDBCluster<BitcaskInstance> =
+                ShardedDBCluster::new(dir.path(), options).unwrap();
+
+            // Fill cluster with data
+            assert!(cluster.put(b"1", b"1").is_ok());
+
+            // Find all of the shards that house the entry
+            let shards: Vec<&BitcaskInstance> = cluster
+                .shards
+                .iter()
+                .filter(|shard| shard.contains(b"1"))
+                .collect();
+
+            // Put a fresher entry into first shard
+            let mut mod_iter = shards.iter();
             assert!(
-                cluster
-                    .put(format!("{i}").as_bytes(), format!("{i}").as_bytes())
-                    .is_ok()
-            );
-        }
-
-        // Make sure at least w_quorum nodes contain every value
-        for i in 0..10000u32 {
-            assert!(
-                cluster
-                    .shards
-                    .iter()
-                    .map(|s| s.contains(format!("{i}").as_bytes()))
-                    .filter(|v| *v)
-                    .count()
-                    >= w_quorum
-            );
-        }
-
-        let n: usize = cluster.shards.iter().map(|shard| shard.len()).sum();
-        assert!(n >= 10000 * w_quorum);
-    }
-
-    #[test]
-    fn get_replicated() {
-        let dir = tempfile::tempdir().unwrap();
-        let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
-        let cluster: ShardedDBCluster<BitcaskInstance> =
-            ShardedDBCluster::new(dir.path(), options).unwrap();
-
-        for i in 0..10000u32 {
-            assert!(
-                cluster
-                    .put(format!("{i}").as_bytes(), format!("{i}").as_bytes())
-                    .is_ok()
-            );
-        }
-
-        // Make sure every node succeeds the read
-        for i in 0..10000u32 {
-            assert_eq!(
-                cluster.get(format!("{i}").as_bytes()).unwrap(),
-                Some(Box::from(format!("{i}").as_bytes()))
-            );
-        }
-    }
-
-    #[test]
-    fn get_replicated_missing() {
-        let dir = tempfile::tempdir().unwrap();
-        let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
-        let cluster: ShardedDBCluster<BitcaskInstance> =
-            ShardedDBCluster::new(dir.path(), options).unwrap();
-
-        // Make sure when an engine returns None, we handle it properly
-        assert!(cluster.get(b"1").unwrap().is_none());
-
-        // Add an entry
-        assert!(cluster.put(b"1", b"1").is_ok());
-
-        // Remove an entry (add a tombstone envelope)
-        assert!(cluster.remove(b"1").is_ok());
-        // Make sure tombstone envelope is handled
-        assert!(cluster.get(b"1").unwrap().is_none());
-    }
-
-    #[test]
-    fn get_replicated_inconsistent_is_repaired() {
-        let dir = tempfile::tempdir().unwrap();
-        let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
-        let cluster: ShardedDBCluster<BitcaskInstance> =
-            ShardedDBCluster::new(dir.path(), options).unwrap();
-
-        // Fill cluster with data
-        assert!(cluster.put(b"1", b"1").is_ok());
-
-        // Find all of the shards that house the entry
-        let shards: Vec<&BitcaskInstance> = cluster
-            .shards
-            .iter()
-            .filter(|shard| shard.contains(b"1"))
-            .collect();
-
-        // Put a fresher entry into first shard
-        let mut mod_iter = shards.iter();
-        assert!(
-            mod_iter
-                .next()
-                .unwrap()
-                .put(b"1", &ClusterDataEnvelope::new(b"2").encode())
-                .is_ok()
-        );
-        // Completely remove the entry so that engine returns None
-        assert!(mod_iter.next().unwrap().remove(b"1").is_ok());
-
-        // Cluster-wide read should now return the value with the freshest timestamp and repair
-        // inconsistent nodes
-        assert_eq!(&*cluster.get(b"1").unwrap().unwrap(), b"2");
-
-        // Make sure all other nodes have been repaired
-        shards.iter().for_each(|shard| {
-            assert_eq!(
-                &*ClusterDataEnvelope::decode(&shard.get(b"1").unwrap().unwrap())
+                mod_iter
+                    .next()
                     .unwrap()
-                    .data,
-                b"2"
-            );
-        });
-
-        // Simulate a cluster-wide removal
-        assert!(
-            shards
-                .first()
-                .unwrap()
-                .put(b"1", &ClusterDataEnvelope::tombstone().encode())
-                .is_ok()
-        );
-
-        // Cluster-wide read should now return the value with the freshest timestamp and repair
-        // inconsistent nodes
-        assert!(cluster.get(b"1").unwrap().is_none());
-
-        // Make sure all other nodes have been repaired
-        shards.iter().for_each(|shard| {
-            assert!(
-                ClusterDataEnvelope::decode(&shard.get(b"1").unwrap().unwrap())
-                    .unwrap()
-                    .is_tombstone()
-            );
-        });
-    }
-
-    #[test]
-    fn remove_replicated() {
-        let dir = tempfile::tempdir().unwrap();
-        let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
-        let cluster: ShardedDBCluster<BitcaskInstance> =
-            ShardedDBCluster::new(dir.path(), options).unwrap();
-
-        for i in 0..10000u32 {
-            assert!(
-                cluster
-                    .put(format!("{i}").as_bytes(), format!("{i}").as_bytes())
+                    .put(b"1", &ClusterDataEnvelope::new(b"2").encode())
                     .is_ok()
             );
+            // Completely remove the entry so that engine returns None
+            assert!(mod_iter.next().unwrap().remove(b"1").is_ok());
+
+            // Cluster-wide read should now return the value with the freshest timestamp and repair
+            // inconsistent nodes
+            assert_eq!(&*cluster.get(b"1").unwrap().unwrap(), b"2");
+
+            // Make sure all other nodes have been repaired
+            shards.iter().for_each(|shard| {
+                assert_eq!(
+                    &*ClusterDataEnvelope::decode(&shard.get(b"1").unwrap().unwrap())
+                        .unwrap()
+                        .data,
+                    b"2"
+                );
+            });
+
+            // Simulate a cluster-wide removal
+            assert!(
+                shards
+                    .first()
+                    .unwrap()
+                    .put(b"1", &ClusterDataEnvelope::tombstone().encode())
+                    .is_ok()
+            );
+
+            // Cluster-wide read should now return the value with the freshest timestamp and repair
+            // inconsistent nodes
+            assert!(cluster.get(b"1").unwrap().is_none());
+
+            // Make sure all other nodes have been repaired
+            shards.iter().for_each(|shard| {
+                assert!(
+                    ClusterDataEnvelope::decode(&shard.get(b"1").unwrap().unwrap())
+                        .unwrap()
+                        .is_tombstone()
+                );
+            });
         }
 
-        for i in 0..5000u32 {
-            assert!(cluster.remove(format!("{i}").as_bytes()).is_ok());
+        #[test]
+        fn remove_replicated() {
+            let dir = tempfile::tempdir().unwrap();
+            let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
+            let cluster: ShardedDBCluster<BitcaskInstance> =
+                ShardedDBCluster::new(dir.path(), options).unwrap();
 
-            assert!(cluster.get(format!("{i}").as_bytes()).unwrap().is_none(),);
+            for i in 0..10000u32 {
+                assert!(
+                    cluster
+                        .put(format!("{i}").as_bytes(), format!("{i}").as_bytes())
+                        .is_ok()
+                );
+            }
+
+            for i in 0..5000u32 {
+                assert!(cluster.remove(format!("{i}").as_bytes()).is_ok());
+
+                assert!(cluster.get(format!("{i}").as_bytes()).unwrap().is_none(),);
+            }
+        }
+    }
+
+    mod distributed_cluster {
+        use bitcask::BitcaskInstance;
+
+        use crate::{
+            cluster::{LocalCluster, SHARD_SUBDIR_FORMAT},
+            options::ClusterOptions,
+        };
+
+        #[tokio::test]
+        pub async fn start() {
+            let dir = tempfile::tempdir().unwrap();
+            let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
+            let cluster = LocalCluster::start(dir.path(), options.clone());
+
+            assert!(cluster.is_ok());
+            let Ok(cluster) = cluster else { panic!() };
+
+            // Verify all nodes are responsive
+            for client in cluster.clients {
+                assert!(client.ping().await.is_ok());
+            }
+
+            // Verify the folder structure is correct
+            (0..options.sharding_factor).for_each(|id| {
+                let mut dir = dir.path().to_path_buf();
+                dir.push(format!("{SHARD_SUBDIR_FORMAT}{id}"));
+                assert!(std::fs::exists(dir).unwrap());
+            });
+        }
+
+        #[tokio::test]
+        pub async fn killed_node_fails_ping() {
+            let dir = tempfile::tempdir().unwrap();
+            let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
+            let mut cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
+
+            cluster.handles.get_mut(0).unwrap().abort();
+            assert!(cluster.clients.get_mut(0).unwrap().ping().await.is_err());
         }
     }
 }

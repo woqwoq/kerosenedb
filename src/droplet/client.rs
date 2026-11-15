@@ -11,7 +11,7 @@ use crate::{
         PutRequest, RemoveRequest, droplet_internal_service_client::DropletInternalServiceClient,
         droplet_service_client::DropletServiceClient,
     },
-    error::TransportError,
+    error::NetworkError,
 };
 
 pub fn socket_addr_to_url(addr: &SocketAddr) -> String {
@@ -24,11 +24,11 @@ pub struct DropletInternalServiceClientWrapper<C = Channel> {
 }
 
 impl DropletInternalServiceClientWrapper {
-    pub fn connect_lazy(target_addr: &SocketAddr) -> Result<Self, TransportError> {
+    pub fn connect_lazy(target_addr: &SocketAddr) -> Result<Self, NetworkError> {
         Ok(Self {
             inner: DropletInternalServiceClient::new(
                 Endpoint::from_shared(socket_addr_to_url(target_addr))
-                    .map_err(TransportError::EndpointConversion)?
+                    .map_err(NetworkError::EndpointConversion)?
                     .connect_lazy(),
             ),
         })
@@ -80,11 +80,11 @@ pub struct DropletServiceClientWrapper<C = Channel> {
 }
 
 impl DropletServiceClientWrapper {
-    pub fn connect_lazy(target_addr: &SocketAddr) -> Result<Self, TransportError> {
+    pub fn connect_lazy(target_addr: &SocketAddr) -> Result<Self, NetworkError> {
         Ok(Self {
             inner: DropletServiceClient::new(
                 Endpoint::from_shared(socket_addr_to_url(target_addr))
-                    .map_err(TransportError::EndpointConversion)?
+                    .map_err(NetworkError::EndpointConversion)?
                     .connect_lazy(),
             ),
         })
@@ -148,10 +148,7 @@ mod test {
 
     use bitcask::BitcaskInstance;
     use tokio::task::JoinHandle;
-    use tonic::{
-        Request,
-        transport::{Server, server::TcpIncoming},
-    };
+    use tonic::{Request, transport::Server};
 
     use crate::{
         droplet::{

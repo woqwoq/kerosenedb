@@ -42,6 +42,7 @@ impl<DB: KeyValueDatabase> Clone for Droplet<DB> {
     }
 }
 
+// TODO: Add healthcheck background job
 impl<DB: KeyValueDatabase> Droplet<DB> {
     pub fn new(
         id: usize,
@@ -53,7 +54,8 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         let mut dir = dir.to_path_buf();
         dir.push(format!("{SHARD_SUBDIR_FORMAT}{id}"));
         let db = Arc::new(
-            DB::open(&dir, options.node_options.clone()).map_err(ClusterError::NodeFailure)?,
+            DB::open(&dir, options.node_options.clone())
+                .map_err(ClusterError::EngineStartupFailure)?,
         );
 
         let mut ring = HashRing::default();
@@ -195,7 +197,8 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
             match bytes {
                 Some(bytes) => match ClusterDataEnvelope::decode(&bytes) {
                     Ok(envelope) => somes.push((db_id, envelope)),
-                    Err(e) => panic!("{e}"), // TODO: Handle this error
+                    Err(e) => return Err(ClusterError::ClusterDataEnvelopeError(e)), // TODO:
+                                                                                     // This failure shouldn't be fatal as long as the quorum is satisfied
                 },
                 None => dbs_to_patch.push(db_id), // When entry is not found, we assume the shard is inconsistent. When at least one Some is found, we verify and perform read-repair
             }
