@@ -1,8 +1,21 @@
-use std::path::{Path, PathBuf};
+use std::{
+    net::{SocketAddr, TcpListener},
+    path::{Path, PathBuf},
+};
 
 use bitcask::db::KeyValueDatabase;
+use tokio::task::JoinHandle;
+use tonic::transport::{Channel, Server};
 
 use crate::{
+    droplet::{
+        client::DropletServiceClientWrapper,
+        coordinator::Droplet,
+        transport_types::{
+            droplet_internal_service_server::DropletInternalServiceServer,
+            droplet_service_server::DropletServiceServer,
+        },
+    },
     envelope::ClusterDataEnvelope,
     error::{ClusterError, QuorumError},
     options::ClusterOptions,
@@ -11,6 +24,70 @@ use crate::{
 
 pub const SHARD_SUBDIR_FORMAT: &str = "shard_";
 pub const DEFAULT_SHARD_FACTOR: usize = 3;
+
+pub struct LocalCluster<C = Channel> {
+    dir: PathBuf,
+    handles: Vec<JoinHandle<()>>,
+
+    clients: Vec<DropletServiceClientWrapper<C>>,
+}
+
+impl LocalCluster {
+    pub fn start<DB>(
+        dir: &Path,
+        options: ClusterOptions<DB>,
+    ) -> Result<Self, ClusterError<DB::Error>>
+    where
+        DB: KeyValueDatabase + Send + Sync + 'static,
+        DB::Options: Send + Sync + 'static,
+    {
+        let root_base = dir.to_path_buf();
+        let mut handles = Vec::with_capacity(options.sharding_factor);
+        let mut clients = Vec::with_capacity(options.sharding_factor);
+
+        let free_port: SocketAddr = "[::1]:0".parse().unwrap();
+
+        let mut available_addresses: Vec<SocketAddr> = Vec::new();
+        for _ in 0..options.sharding_factor {
+            let listener = TcpListener::bind(free_port).unwrap();
+            available_addresses.push(listener.local_addr().unwrap());
+        }
+
+        for i in 0..options.sharding_factor {
+            let mut path = root_base.clone();
+            path.push(format!("{SHARD_SUBDIR_FORMAT}{i}"));
+
+            let addr = *available_addresses.get(i).unwrap();
+            let peers = available_addresses.clone();
+            let options_c = options.clone();
+            let dir_c = dir.to_path_buf();
+
+            handles.push(tokio::spawn(async move {
+                let droplet_server = Droplet::new(i, &dir_c, options_c, &addr, &peers).unwrap();
+
+                println!("Droplet server listening on {addr}");
+
+                Server::builder()
+                    .add_service(DropletServiceServer::new(droplet_server.clone()))
+                    .add_service(DropletInternalServiceServer::new(droplet_server))
+                    .serve(addr)
+                    .await
+                    .unwrap();
+            }));
+
+            clients.push(
+                DropletServiceClientWrapper::connect_lazy(available_addresses.get(i).unwrap())
+                    .unwrap(),
+            );
+        }
+
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            handles,
+            clients,
+        })
+    }
+}
 
 pub struct ShardedDBCluster<DB: KeyValueDatabase> {
     shards: Vec<DB>,

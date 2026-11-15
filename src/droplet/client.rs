@@ -7,11 +7,16 @@ use tonic::{
 
 use crate::{
     droplet::transport_types::{
-        GetInternalRequest, PingInternalRequest, PutInternalRequest,
-        droplet_internal_service_client::DropletInternalServiceClient,
+        GetInternalRequest, GetRequest, PingInternalRequest, PingRequest, PutInternalRequest,
+        PutRequest, RemoveRequest, droplet_internal_service_client::DropletInternalServiceClient,
+        droplet_service_client::DropletServiceClient,
     },
     error::TransportError,
 };
+
+pub fn socket_addr_to_url(addr: &SocketAddr) -> String {
+    format!("http://{}", addr)
+}
 
 #[derive(Clone)]
 pub struct DropletInternalServiceClientWrapper<C = Channel> {
@@ -22,15 +27,11 @@ impl DropletInternalServiceClientWrapper {
     pub fn connect_lazy(target_addr: &SocketAddr) -> Result<Self, TransportError> {
         Ok(Self {
             inner: DropletInternalServiceClient::new(
-                Endpoint::from_shared(Self::socket_addr_to_url(target_addr))
+                Endpoint::from_shared(socket_addr_to_url(target_addr))
                     .map_err(TransportError::EndpointConversion)?
                     .connect_lazy(),
             ),
         })
-    }
-
-    fn socket_addr_to_url(addr: &SocketAddr) -> String {
-        format!("http://{}", addr)
     }
 
     fn build_get_internal_request(key: &[u8]) -> Request<GetInternalRequest> {
@@ -73,6 +74,74 @@ impl DropletInternalServiceClientWrapper {
     }
 }
 
+// TODO: Unit tests
+pub struct DropletServiceClientWrapper<C = Channel> {
+    inner: DropletServiceClient<C>,
+}
+
+impl DropletServiceClientWrapper {
+    pub fn connect_lazy(target_addr: &SocketAddr) -> Result<Self, TransportError> {
+        Ok(Self {
+            inner: DropletServiceClient::new(
+                Endpoint::from_shared(socket_addr_to_url(target_addr))
+                    .map_err(TransportError::EndpointConversion)?
+                    .connect_lazy(),
+            ),
+        })
+    }
+
+    fn build_get_request(key: &[u8]) -> Request<GetRequest> {
+        Request::new(GetRequest { key: key.to_vec() })
+    }
+
+    fn build_put_request(key: &[u8], value: &[u8]) -> Request<PutRequest> {
+        Request::new(PutRequest {
+            key: key.to_vec(),
+            value: value.to_vec(),
+        })
+    }
+
+    fn build_remove_request(key: &[u8]) -> Request<RemoveRequest> {
+        Request::new(RemoveRequest { key: key.to_vec() })
+    }
+
+    fn build_ping_request() -> Request<PingRequest> {
+        Request::new(PingRequest::default())
+    }
+
+    pub async fn get(&self, key: &[u8]) -> Result<Option<Box<[u8]>>, Status> {
+        self.inner
+            .clone()
+            .get(Self::build_get_request(key))
+            .await
+            .map(|response| response.into_inner().value.map(|v| v.into_boxed_slice()))
+    }
+
+    pub async fn put(&self, key: &[u8], value: &[u8]) -> Result<(), Status> {
+        self.inner
+            .clone()
+            .put(Self::build_put_request(key, value))
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn remove(&self, key: &[u8]) -> Result<(), Status> {
+        self.inner
+            .clone()
+            .remove(Self::build_remove_request(key))
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn ping(&self) -> Result<(), Status> {
+        self.inner
+            .clone()
+            .ping(Self::build_ping_request())
+            .await
+            .map(|_| ())
+    }
+}
+
 #[cfg(test)]
 mod test {
     use std::net::SocketAddr;
@@ -86,7 +155,7 @@ mod test {
 
     use crate::{
         droplet::{
-            client::DropletInternalServiceClientWrapper,
+            client::{DropletInternalServiceClientWrapper, socket_addr_to_url},
             coordinator::Droplet,
             transport_types::{
                 GetInternalRequest, PingInternalRequest, PutInternalRequest,
@@ -100,7 +169,6 @@ mod test {
     async fn start_droplet(addr: &SocketAddr) -> (SocketAddr, JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let incoming = TcpIncoming::from(listener);
 
         (
             addr,
@@ -114,7 +182,7 @@ mod test {
                 Server::builder()
                     .add_service(DropletServiceServer::new(droplet_server.clone()))
                     .add_service(DropletInternalServiceServer::new(droplet_server))
-                    .serve_with_incoming(incoming)
+                    .serve(addr)
                     .await
                     .unwrap();
             }),
@@ -122,14 +190,11 @@ mod test {
     }
 
     #[test]
-    fn socket_addr_to_url() {
+    fn socket_addr_to_url_ok() {
         let addr = "[::1]:50051";
         let socket_addr: SocketAddr = addr.parse().unwrap();
 
-        assert_eq!(
-            DropletInternalServiceClientWrapper::socket_addr_to_url(&socket_addr),
-            format!("http://{addr}")
-        );
+        assert_eq!(socket_addr_to_url(&socket_addr), format!("http://{addr}"));
     }
 
     #[tokio::test]
