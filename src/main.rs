@@ -2,12 +2,15 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use bitcask::BitcaskInstance;
 use kerosenedb::{
-    droplet::Droplet,
-    options::{ClusterOptions, ClusterQuorum},
-    transport::transport_types::{
-        GetRequest, PutRequest, droplet_internal_service_server::DropletInternalServiceServer,
-        droplet_service_client::DropletServiceClient, droplet_service_server::DropletServiceServer,
+    droplet::{
+        client::DropletInternalServiceClientWrapper,
+        coordinator::Droplet,
+        transport_types::{
+            droplet_internal_service_server::DropletInternalServiceServer,
+            droplet_service_server::DropletServiceServer,
+        },
     },
+    options::{ClusterOptions, ClusterQuorum},
 };
 use tonic::transport::Server;
 
@@ -67,30 +70,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     std::thread::sleep(std::time::Duration::from_secs(2));
 
-    let mut client = DropletServiceClient::connect("http://[::1]:50051").await?;
+    let client =
+        DropletInternalServiceClientWrapper::connect_lazy(&"[::1]:50051".parse().unwrap()).unwrap();
 
     for i in 0..1000u32 {
-        let request = tonic::Request::new(PutRequest {
-            key: Vec::from(&i.to_be_bytes()),
-            value: Vec::from(&i.to_be_bytes()),
-        });
-
-        let response = client.put(request).await?;
-
-        assert_eq!(response.metadata().get("grpc-status").unwrap(), "0");
+        assert!(client.put(&i.to_be_bytes(), &i.to_be_bytes()).await.is_ok());
     }
 
     for i in 0..1000u32 {
-        let request = tonic::Request::new(GetRequest {
-            key: Vec::from(&i.to_be_bytes()),
-        });
-
-        let response = client.get(request).await?;
-
-        assert_eq!(response.metadata().get("grpc-status").unwrap(), "0");
         assert_eq!(
-            response.into_inner().value.unwrap(),
-            Vec::from(&i.to_be_bytes())
+            client.get(&i.to_be_bytes()).await.unwrap().unwrap(),
+            Box::from(i.to_be_bytes())
         );
     }
 

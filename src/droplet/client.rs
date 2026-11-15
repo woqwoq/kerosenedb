@@ -6,16 +6,12 @@ use tonic::{
 };
 
 use crate::{
-    error::TransportError,
-    transport::transport_types::{
+    droplet::transport_types::{
         GetInternalRequest, PingInternalRequest, PutInternalRequest,
         droplet_internal_service_client::DropletInternalServiceClient,
     },
+    error::TransportError,
 };
-
-pub mod transport_types {
-    tonic::include_proto!("kerosenedb.droplet");
-}
 
 #[derive(Clone)]
 pub struct DropletInternalServiceClientWrapper<C = Channel> {
@@ -89,16 +85,16 @@ mod test {
     };
 
     use crate::{
-        droplet::Droplet,
-        options::ClusterOptions,
-        transport::{
-            DropletInternalServiceClientWrapper,
+        droplet::{
+            client::DropletInternalServiceClientWrapper,
+            coordinator::Droplet,
             transport_types::{
                 GetInternalRequest, PingInternalRequest, PutInternalRequest,
                 droplet_internal_service_server::DropletInternalServiceServer,
                 droplet_service_server::DropletServiceServer,
             },
         },
+        options::ClusterOptions,
     };
 
     async fn start_droplet(addr: &SocketAddr) -> (SocketAddr, JoinHandle<()>) {

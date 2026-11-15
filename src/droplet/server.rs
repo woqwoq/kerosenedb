@@ -1,0 +1,103 @@
+use bitcask::KeyValueDatabase;
+use tonic::{Request, Response, Status};
+
+use crate::{
+    droplet::coordinator::Droplet,
+    droplet::transport_types::{
+        self, GetInternalRequest, GetInternalResponse, GetRequest, GetResponse,
+        PingInternalRequest, PingInternalResponse, PingRequest, PingResponse, PutInternalRequest,
+        PutInternalResponse, PutRequest, PutResponse, RemoveRequest, RemoveResponse,
+    },
+    envelope::ClusterDataEnvelope,
+};
+
+// Customer-Facing Droplet Service API
+#[tonic::async_trait]
+impl<DB> transport_types::droplet_service_server::DropletService for Droplet<DB>
+where
+    DB: KeyValueDatabase + Send + Sync + 'static,
+    DB::Options: Send + Sync + 'static,
+{
+    async fn get(&self, request: Request<GetRequest>) -> Result<Response<GetResponse>, Status> {
+        let inner = request.into_inner();
+
+        match self.get_coordinated(&inner.key).await {
+            Ok(value) => Ok(Response::new(GetResponse {
+                value: value.map(|v| v.to_vec()),
+            })),
+            Err(e) => Err(Status::internal(format!("{e}"))),
+        }
+    }
+
+    async fn put(&self, request: Request<PutRequest>) -> Result<Response<PutResponse>, Status> {
+        let inner = request.into_inner();
+
+        match self
+            .put_coordinated(&inner.key, ClusterDataEnvelope::new(&inner.value))
+            .await
+        {
+            Ok(()) => Ok(Response::new(PutResponse::default())),
+            Err(e) => Err(Status::internal(format!("{e}"))),
+        }
+    }
+
+    async fn remove(
+        &self,
+        request: Request<RemoveRequest>,
+    ) -> Result<Response<RemoveResponse>, Status> {
+        let inner = request.into_inner();
+
+        match self
+            .put_coordinated(&inner.key, ClusterDataEnvelope::tombstone())
+            .await
+        {
+            Ok(()) => Ok(Response::new(RemoveResponse::default())),
+            Err(e) => Err(Status::internal(format!("{e}"))),
+        }
+    }
+
+    async fn ping(&self, _request: Request<PingRequest>) -> Result<Response<PingResponse>, Status> {
+        Ok(Response::new(PingResponse::default()))
+    }
+}
+
+// Internal Droplet Service Implementation
+#[tonic::async_trait]
+impl<DB> transport_types::droplet_internal_service_server::DropletInternalService for Droplet<DB>
+where
+    DB: KeyValueDatabase + Send + Sync + 'static,
+    DB::Options: Send + Sync + 'static,
+{
+    async fn get_internal(
+        &self,
+        request: Request<GetInternalRequest>,
+    ) -> Result<Response<GetInternalResponse>, Status> {
+        let inner = request.into_inner();
+
+        match self.db.get(&inner.key) {
+            Ok(value) => Ok(Response::new(GetInternalResponse {
+                value: value.map(|v| v.into_vec()),
+            })),
+            Err(e) => Err(Status::internal(format!("{e}"))),
+        }
+    }
+
+    async fn put_internal(
+        &self,
+        request: Request<PutInternalRequest>,
+    ) -> Result<Response<PutInternalResponse>, Status> {
+        let inner = request.into_inner();
+
+        match self.db.put(&inner.key, &inner.value) {
+            Ok(()) => Ok(Response::new(PutInternalResponse::default())),
+            Err(e) => Err(Status::internal(format!("{e}"))),
+        }
+    }
+
+    async fn ping_internal(
+        &self,
+        _: Request<PingInternalRequest>,
+    ) -> Result<Response<PingInternalResponse>, Status> {
+        Ok(Response::new(PingInternalResponse::default()))
+    }
+}
