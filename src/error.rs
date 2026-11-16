@@ -1,28 +1,34 @@
-use std::{array::TryFromSliceError, fmt::Display, io::ErrorKind, net::AddrParseError};
+use std::{array::TryFromSliceError, io::ErrorKind, net::AddrParseError};
 
 use thiserror::Error;
 use tonic::Status;
 
 #[derive(Error, Debug)]
-pub enum ClusterError<E: Display> {
-    #[error("unexpected error while starting a storage engine: {0}")]
-    EngineStartupFailure(E),
-    #[error("the cluster doesn't have any nodes")]
-    EmptyCluster,
-    #[error("the hashring is not synchronized to the node vector")]
-    RingNotSynchronized,
-    #[error(
-        "the shard count is not equal to what options declare. likely, one of the nodes is dead."
-    )]
-    InvalidShardCount,
-    #[error("unexpected quorum error: {0}")]
-    QuorumError(QuorumError),
-    #[error("unexpected error during a read-patch of an inconsistent node: {0}")]
-    ReadPatchError(E),
-    #[error("unexpected failure of a droplet node: {0}")]
-    DropletError(Status),
+pub enum ClusterError {
+    // Wrapped Errors
+    #[error("unexpected failure of a droplet: {0}")]
+    DropletError(#[from] DropletError),
     #[error("unexpected network error: {0}")]
     NetworkError(#[from] NetworkError),
+}
+
+// Coordinator-level errors
+#[derive(Error, Debug)]
+pub enum DropletError {
+    #[error("unexpected error while starting a storage engine")]
+    EngineStartupFailure,
+    #[error("the consistent hash ring is not synchronized to the list of known Droplets")]
+    RingNotSynchronized,
+    #[error("quorum error: {0}")]
+    QuorumError(QuorumError),
+    #[error("failure of a node: {0}")]
+    PeerError(Status),
+    #[error("the cluster doesn't have any nodes")]
+    EmptyCluster,
+    #[error("unexpected error during a read-patch of an inconsistent node: {0}")]
+    ReadPatchError(Status),
+
+    // Wrapped Errors
     #[error("unexpected error while decoding/encoding the envelope: {0}")]
     ClusterDataEnvelopeError(#[from] ClusterDataEnvelopeError),
 }

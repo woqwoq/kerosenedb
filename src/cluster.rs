@@ -19,7 +19,7 @@ use crate::{
             droplet_service_server::DropletServiceServer,
         },
     },
-    error::{ClusterError, NetworkError},
+    error::{ClusterError, DropletError, NetworkError},
     options::ClusterOptions,
 };
 
@@ -27,10 +27,9 @@ pub const SHARD_SUBDIR_FORMAT: &str = "shard_";
 pub const DEFAULT_SHARD_FACTOR: usize = 3;
 
 pub struct LocalCluster<C = Channel> {
-    dir: PathBuf,
-
-    handles: Vec<JoinHandle<()>>,
-    clients: Vec<DropletServiceClientWrapper<C>>,
+    dir: PathBuf, // When we dynamically add a node we want to know where to start it up
+    handles: Vec<JoinHandle<()>>, // Handles to background jobs serving the Droplets
+    clients: Vec<DropletServiceClientWrapper<C>>, // Customer-facing clients for every Droplet node
 }
 
 impl LocalCluster {
@@ -52,10 +51,7 @@ impl LocalCluster {
         Ok(available_addresses)
     }
 
-    pub fn start<DB>(
-        dir: &Path,
-        options: ClusterOptions<DB>,
-    ) -> Result<Self, ClusterError<DB::Error>>
+    pub fn start<DB>(dir: &Path, options: ClusterOptions<DB>) -> Result<Self, ClusterError>
     where
         DB: KeyValueDatabase + Send + Sync + 'static,
         DB::Options: Send + Sync + 'static,
@@ -102,31 +98,31 @@ impl LocalCluster {
         })
     }
 
-    pub async fn get(&self, key: &[u8]) -> Result<Option<Box<[u8]>>, ClusterError<Status>> {
+    pub async fn get(&self, key: &[u8]) -> Result<Option<Box<[u8]>>, ClusterError> {
         self.clients
             .first()
-            .ok_or(ClusterError::EmptyCluster)?
+            .ok_or(DropletError::EmptyCluster)?
             .get(key)
             .await
-            .map_err(ClusterError::DropletError)
+            .map_err(|e| ClusterError::DropletError(DropletError::PeerError(e)))
     }
 
-    pub async fn put(&self, key: &[u8], value: &[u8]) -> Result<(), ClusterError<Status>> {
+    pub async fn put(&self, key: &[u8], value: &[u8]) -> Result<(), ClusterError> {
         self.clients
             .first()
-            .ok_or(ClusterError::EmptyCluster)?
+            .ok_or(DropletError::EmptyCluster)?
             .put(key, value)
             .await
-            .map_err(ClusterError::DropletError)
+            .map_err(|e| ClusterError::DropletError(DropletError::PeerError(e)))
     }
 
-    pub async fn remove(&self, key: &[u8]) -> Result<(), ClusterError<Status>> {
+    pub async fn remove(&self, key: &[u8]) -> Result<(), ClusterError> {
         self.clients
             .first()
-            .ok_or(ClusterError::EmptyCluster)?
+            .ok_or(DropletError::EmptyCluster)?
             .remove(key)
             .await
-            .map_err(ClusterError::DropletError)
+            .map_err(|e| ClusterError::DropletError(DropletError::PeerError(e)))
     }
 
     // TODO: Handle error

@@ -12,7 +12,7 @@ use crate::{
     cluster::SHARD_SUBDIR_FORMAT,
     droplet::client::DropletInternalServiceClientWrapper,
     envelope::ClusterDataEnvelope,
-    error::{ClusterError, QuorumError},
+    error::{ClusterError, DropletError, QuorumError},
     options::ClusterOptions,
     ring::HashRing,
 };
@@ -50,12 +50,12 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         options: ClusterOptions<DB>,
         running_address: &SocketAddr,
         startup_peers: &[SocketAddr],
-    ) -> Result<Self, ClusterError<DB::Error>> {
+    ) -> Result<Self, DropletError> {
         let mut dir = dir.to_path_buf();
         dir.push(format!("{SHARD_SUBDIR_FORMAT}{id}"));
         let db = Arc::new(
             DB::open(&dir, options.node_options.clone())
-                .map_err(ClusterError::EngineStartupFailure)?,
+                .map_err(|_| DropletError::EngineStartupFailure)?,
         );
 
         let mut ring = HashRing::default();
@@ -81,19 +81,19 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         })
     }
 
-    fn get_shards_for_key(&self, k: &[u8]) -> Result<Vec<SocketAddr>, ClusterError<Status>> {
+    fn get_shards_for_key(&self, k: &[u8]) -> Result<Vec<SocketAddr>, DropletError> {
         self.ring
             .get_node_replicated(&k, self.options.cluster_quorum.n_replicas)
-            .ok_or(ClusterError::EmptyCluster)
+            .ok_or(DropletError::EmptyCluster)
     }
 
     pub async fn put_coordinated(
         &self,
         k: &[u8],
         v: ClusterDataEnvelope,
-    ) -> Result<(), ClusterError<Status>> {
+    ) -> Result<(), DropletError> {
         if self.ring.is_empty() {
-            return Err(ClusterError::EmptyCluster);
+            return Err(DropletError::EmptyCluster);
         }
 
         // Ask HashRing what nodes will house the new KV pair: First node as per the hashed key and
@@ -119,7 +119,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
             let db = self
                 .peers
                 .get(&db_addr)
-                .ok_or(ClusterError::RingNotSynchronized)?
+                .ok_or(DropletError::RingNotSynchronized)?
                 .clone();
 
             match db.put(k, &v.encode()).await {
@@ -130,7 +130,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
 
         // Tolerate failures as long as quorum is satisfied
         if acks < self.options.cluster_quorum.w_quorum {
-            return Err(ClusterError::QuorumError(
+            return Err(DropletError::QuorumError(
                 QuorumError::WriteQuorumUnsatisfied(failures),
             ));
         }
@@ -138,13 +138,10 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         Ok(())
     }
 
-    pub async fn get_coordinated(
-        &self,
-        k: &[u8],
-    ) -> Result<Option<Box<[u8]>>, ClusterError<Status>> {
+    pub async fn get_coordinated(&self, k: &[u8]) -> Result<Option<Box<[u8]>>, DropletError> {
         // TODO: Return None instead of Error?
         if self.ring.is_empty() {
-            return Err(ClusterError::EmptyCluster);
+            return Err(DropletError::EmptyCluster);
         }
 
         // Ask HashRing what nodes house the given key: First node as per the hashed key and
@@ -172,7 +169,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
             let db = self
                 .peers
                 .get(&db_addr)
-                .ok_or(ClusterError::RingNotSynchronized)?
+                .ok_or(DropletError::RingNotSynchronized)?
                 .clone();
 
             match db.get(k).await {
@@ -183,7 +180,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
 
         // Tolerate failures as long as quorum is satisfied
         if retrieved.len() < self.options.cluster_quorum.r_quorum {
-            return Err(ClusterError::QuorumError(
+            return Err(DropletError::QuorumError(
                 QuorumError::ReadQuorumUnsatisfied(failures),
             ));
         }
@@ -197,7 +194,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
             match bytes {
                 Some(bytes) => match ClusterDataEnvelope::decode(&bytes) {
                     Ok(envelope) => somes.push((db_id, envelope)),
-                    Err(e) => return Err(ClusterError::ClusterDataEnvelopeError(e)), // TODO:
+                    Err(e) => return Err(DropletError::ClusterDataEnvelopeError(e)), // TODO:
                                                                                      // This failure shouldn't be fatal as long as the quorum is satisfied
                 },
                 None => dbs_to_patch.push(db_id), // When entry is not found, we assume the shard is inconsistent. When at least one Some is found, we verify and perform read-repair
@@ -239,7 +236,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         dbs_to_patch: &[SocketAddr],
         k: &[u8],
         newest: &ClusterDataEnvelope,
-    ) -> Result<(), ClusterError<Status>> {
+    ) -> Result<(), ClusterError> {
         for db_to_patch in dbs_to_patch {
             let Some(db) = self.peers.get(db_to_patch) else {
                 continue;
@@ -248,7 +245,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
             let _ = db
                 .put(k, &newest.encode())
                 .await
-                .map_err(ClusterError::ReadPatchError);
+                .map_err(DropletError::ReadPatchError);
         }
         Ok(())
     }
