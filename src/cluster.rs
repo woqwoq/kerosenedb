@@ -125,12 +125,12 @@ impl LocalCluster {
             .map_err(|e| ClusterError::DropletError(DropletError::PeerError(e)))
     }
 
-    // TODO: Handle error
-    pub async fn ping_all(&self) -> Result<(), Vec<Status>> {
+    pub async fn ping_all(&self) -> Result<(), Vec<ClusterError>> {
         let mut errs = Vec::new();
         for c in &self.clients {
             if let Err(e) = c.ping().await {
-                errs.push(e);
+                println!("error during ping_all");
+                errs.push(ClusterError::DropletError(DropletError::PeerError(e)));
             }
         }
 
@@ -142,32 +142,16 @@ impl LocalCluster {
     }
 }
 
+impl<C> Drop for LocalCluster<C> {
+    fn drop(&mut self) {
+        self.clients.iter().for_each(drop);
+        self.handles.iter().for_each(tokio::task::JoinHandle::abort);
+    }
+}
+
 #[cfg(test)]
 mod test {
     // mod in_process_cluster {
-    //     #[test]
-    //     fn get_replicated() {
-    //         let dir = tempfile::tempdir().unwrap();
-    //         let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
-    //         let cluster: ShardedDBCluster<BitcaskInstance> =
-    //             ShardedDBCluster::new(dir.path(), options).unwrap();
-    //
-    //         for i in 0..10000u32 {
-    //             assert!(
-    //                 cluster
-    //                     .put(format!("{i}").as_bytes(), format!("{i}").as_bytes())
-    //                     .is_ok()
-    //             );
-    //         }
-    //
-    //         // Make sure every node succeeds the read
-    //         for i in 0..10000u32 {
-    //             assert_eq!(
-    //                 cluster.get(format!("{i}").as_bytes()).unwrap(),
-    //                 Some(Box::from(format!("{i}").as_bytes()))
-    //             );
-    //         }
-    //     }
     //
     //     #[test]
     //     fn get_replicated_missing() {
@@ -257,14 +241,16 @@ mod test {
 
     mod distributed_cluster {
         use bitcask::BitcaskInstance;
+        use tonic::Status;
 
         use crate::{
             cluster::{LocalCluster, SHARD_SUBDIR_FORMAT},
+            error::{ClusterError, DropletError},
             options::ClusterOptions,
         };
 
         #[tokio::test]
-        pub async fn start() {
+        async fn start() {
             let dir = tempfile::tempdir().unwrap();
             let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
             let cluster = LocalCluster::start(dir.path(), options.clone());
@@ -273,7 +259,7 @@ mod test {
             let Ok(cluster) = cluster else { panic!() };
 
             // Verify all nodes are responsive
-            for client in cluster.clients {
+            for client in cluster.clients.iter() {
                 assert!(client.ping().await.is_ok());
             }
 
@@ -286,13 +272,80 @@ mod test {
         }
 
         #[tokio::test]
-        pub async fn killed_node_fails_ping() {
+        pub async fn killed_node_fails_ping_no_prior_conn() {
             let dir = tempfile::tempdir().unwrap();
             let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
             let mut cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
 
             cluster.handles.get_mut(0).unwrap().abort();
             assert!(cluster.clients.get_mut(0).unwrap().ping().await.is_err());
+        }
+
+        #[tokio::test]
+        async fn ping_all() {
+            let dir = tempfile::tempdir().unwrap();
+            let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
+            let mut cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
+
+            // All nodes up - should respond
+            assert!(cluster.ping_all().await.is_ok());
+
+            // Kill a node
+            cluster.handles.first().unwrap().abort();
+            cluster.handles.remove(0);
+
+            // Make sure a client is stil live
+            assert_eq!(cluster.clients.len(), options.sharding_factor);
+
+            // The killed node should fail a singular ping
+            assert!(cluster.clients.first().unwrap().ping().await.is_err());
+
+            // One node doesn't repond - expect a failure
+            assert_eq!(cluster.ping_all().await.unwrap_err().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn get() {
+            let dir = tempfile::tempdir().unwrap();
+            let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
+            let cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
+
+            for i in 0..100u32 {
+                assert!(
+                    cluster
+                        .put(&i.to_be_bytes(), &i.to_be_bytes())
+                        .await
+                        .is_ok()
+                );
+            }
+
+            // Make sure every node succeeds the distributed read
+            for i in 0..100u32 {
+                assert_eq!(
+                    cluster.get(&i.to_be_bytes()).await.unwrap(),
+                    Some(Box::from(i.to_be_bytes()))
+                );
+            }
+
+            for i in 0..100u32 {
+                let mut res = Vec::new();
+                for client in cluster.clients.iter() {
+                    res.push(client.get(&i.to_be_bytes()).await.unwrap());
+                }
+
+                assert_eq!(
+                    res.iter().filter(|res| res.is_some()).count(),
+                    options.cluster_quorum.n_replicas
+                );
+            }
+            //     .map(|i| {
+            //     cluster
+            //         .clients
+            //         .iter()
+            //         .map(async |client| client.get(&i.to_be_bytes()).await.is_ok())
+            //         .filter(|&res| res)
+            //         .count()
+            // })
         }
     }
 }
