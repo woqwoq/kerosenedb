@@ -4,11 +4,8 @@ use std::{
 };
 
 use bitcask::db::KeyValueDatabase;
-use tokio::task::JoinHandle;
-use tonic::{
-    Status,
-    transport::{Channel, Server},
-};
+use tokio::{sync::oneshot::Sender, task::JoinHandle};
+use tonic::transport::{Channel, Server};
 
 use crate::{
     droplet::{
@@ -28,8 +25,24 @@ pub const DEFAULT_SHARD_FACTOR: usize = 3;
 
 pub struct LocalCluster<C = Channel> {
     dir: PathBuf, // When we dynamically add a node we want to know where to start it up
-    handles: Vec<JoinHandle<()>>, // Handles to background jobs serving the Droplets
+    handles: Vec<DropletHandle>, // Handles to background jobs serving the Droplets
     clients: Vec<DropletServiceClientWrapper<C>>, // Customer-facing clients for every Droplet node
+}
+
+pub struct DropletHandle {
+    task: JoinHandle<()>,
+    shutdown_tx: Sender<()>,
+}
+
+impl DropletHandle {
+    pub fn new(task: JoinHandle<()>, shutdown_tx: Sender<()>) -> Self {
+        Self { task, shutdown_tx }
+    }
+
+    pub async fn abort(self) {
+        drop(self.shutdown_tx);
+        let _ = self.task.await;
+    }
 }
 
 impl LocalCluster {
@@ -75,14 +88,16 @@ impl LocalCluster {
 
             let droplet_server = Droplet::new(i, &dir_c, options_c, &addr, &peers)?;
 
-            handles.push(tokio::spawn(async move {
+            let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+            let task = tokio::spawn(async move {
                 Server::builder()
                     .add_service(DropletServiceServer::new(droplet_server.clone()))
                     .add_service(DropletInternalServiceServer::new(droplet_server))
-                    .serve(addr)
+                    .serve_with_shutdown(addr, async { drop(shutdown_rx.await) })
                     .await
                     .unwrap();
-            }));
+            });
+            handles.push(DropletHandle::new(task, shutdown_tx));
 
             clients.push(DropletServiceClientWrapper::connect_lazy(
                 available_addresses
@@ -139,13 +154,6 @@ impl LocalCluster {
         }
 
         Err(errs)
-    }
-}
-
-impl<C> Drop for LocalCluster<C> {
-    fn drop(&mut self) {
-        self.clients.iter().for_each(drop);
-        self.handles.iter().for_each(tokio::task::JoinHandle::abort);
     }
 }
 
@@ -241,11 +249,9 @@ mod test {
 
     mod distributed_cluster {
         use bitcask::BitcaskInstance;
-        use tonic::Status;
 
         use crate::{
             cluster::{LocalCluster, SHARD_SUBDIR_FORMAT},
-            error::{ClusterError, DropletError},
             options::ClusterOptions,
         };
 
@@ -277,7 +283,9 @@ mod test {
             let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
             let mut cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
 
-            cluster.handles.get_mut(0).unwrap().abort();
+            let handle = cluster.handles.remove(0);
+            handle.abort().await;
+
             assert!(cluster.clients.get_mut(0).unwrap().ping().await.is_err());
         }
 
@@ -291,8 +299,8 @@ mod test {
             assert!(cluster.ping_all().await.is_ok());
 
             // Kill a node
-            cluster.handles.first().unwrap().abort();
-            cluster.handles.remove(0);
+            let handle = cluster.handles.remove(0);
+            handle.abort().await;
 
             // Make sure a client is stil live
             assert_eq!(cluster.clients.len(), options.sharding_factor);
