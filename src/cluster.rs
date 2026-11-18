@@ -156,7 +156,7 @@ impl LocalCluster {
         Err(errs)
     }
 
-    pub async fn running_addresses(&self) -> Result<Vec<String>, ClusterError> {
+    pub async fn running_addresses(&self) -> Result<Vec<SocketAddr>, ClusterError> {
         self.clients
             .first()
             .ok_or(DropletError::EmptyCluster)?
@@ -257,6 +257,7 @@ mod test {
     // }
 
     mod distributed_cluster {
+
         use bitcask::BitcaskInstance;
 
         use crate::{
@@ -265,10 +266,23 @@ mod test {
             options::ClusterOptions,
         };
 
-        fn build_internal_clients_for_droplets(
+        async fn build_internal_clients_for_droplets(
             cluster: &LocalCluster,
         ) -> Vec<DropletInternalServiceClientWrapper> {
-            todo!()
+            let mut clients = Vec::new();
+
+            for addr in cluster
+                .clients
+                .first()
+                .unwrap()
+                .running_addresses()
+                .await
+                .unwrap()
+            {
+                clients.push(DropletInternalServiceClientWrapper::connect_lazy(&addr).unwrap());
+            }
+
+            clients
         }
 
         #[tokio::test]
@@ -382,6 +396,8 @@ mod test {
             let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
             let cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
 
+            let internal_clients = build_internal_clients_for_droplets(&cluster).await;
+
             for i in 0..100u32 {
                 assert!(
                     cluster
@@ -391,7 +407,7 @@ mod test {
                 );
             }
 
-            // Make sure every node succeeds the distributed read
+            // Make sure cluster succeeds the distributed read across all values
             for i in 0..100u32 {
                 assert_eq!(
                     cluster.get(&i.to_be_bytes()).await.unwrap(),
@@ -399,10 +415,10 @@ mod test {
                 );
             }
 
-            for i in 1..100u32 {
+            // Make sure every node succeeds a direct internal read
+            for i in 0..100u32 {
                 let mut res = Vec::new();
-                // TODO: We need to iterate over internal clients
-                for client in cluster.clients.iter() {
+                for client in internal_clients.iter() {
                     res.push(client.get(&i.to_be_bytes()).await.unwrap());
                 }
 
@@ -411,14 +427,6 @@ mod test {
                     options.cluster_quorum.n_replicas
                 );
             }
-            //     .map(|i| {
-            //     cluster
-            //         .clients
-            //         .iter()
-            //         .map(async |client| client.get(&i.to_be_bytes()).await.is_ok())
-            //         .filter(|&res| res)
-            //         .count()
-            // })
         }
     }
 }

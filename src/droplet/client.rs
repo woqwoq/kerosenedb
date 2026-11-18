@@ -146,12 +146,24 @@ impl DropletServiceClientWrapper {
             .map(|_| ())
     }
 
-    pub async fn running_addresses(&self) -> Result<Vec<String>, Status> {
+    pub async fn running_addresses(&self) -> Result<Vec<SocketAddr>, Status> {
         self.inner
             .clone()
             .running_address(Self::build_running_address_request())
             .await
-            .map(|response| response.into_inner().socket_address)
+            .map(|response| {
+                response
+                    .into_inner()
+                    .socket_address
+                    .iter()
+                    .map(|addr_str| {
+                        addr_str
+                            .parse()
+                            .map_err(|e| Status::internal(format!("{e}")))
+                    })
+                    .collect()
+            })
+            .and_then(|e| e)
     }
 }
 
