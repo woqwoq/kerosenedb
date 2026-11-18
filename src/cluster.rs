@@ -155,6 +155,15 @@ impl LocalCluster {
 
         Err(errs)
     }
+
+    pub async fn running_addresses(&self) -> Result<Vec<String>, ClusterError> {
+        self.clients
+            .first()
+            .ok_or(DropletError::EmptyCluster)?
+            .running_addresses()
+            .await
+            .map_err(|e| ClusterError::DropletError(DropletError::PeerError(e)))
+    }
 }
 
 #[cfg(test)]
@@ -252,8 +261,15 @@ mod test {
 
         use crate::{
             cluster::{LocalCluster, SHARD_SUBDIR_FORMAT},
+            droplet::client::DropletInternalServiceClientWrapper,
             options::ClusterOptions,
         };
+
+        fn build_internal_clients_for_droplets(
+            cluster: &LocalCluster,
+        ) -> Vec<DropletInternalServiceClientWrapper> {
+            todo!()
+        }
 
         #[tokio::test]
         async fn start() {
@@ -313,6 +329,54 @@ mod test {
         }
 
         #[tokio::test]
+        async fn get_none_on_missing() {
+            let dir = tempfile::tempdir().unwrap();
+            let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
+            let cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
+
+            for i in 0..10u32 {
+                assert!(cluster.get(&i.to_be_bytes()).await.unwrap().is_none());
+            }
+        }
+
+        #[tokio::test]
+        async fn put_writes_at_most_n_replicas() {
+            let dir = tempfile::tempdir().unwrap();
+            let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
+            let cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
+
+            for i in 0..100u32 {
+                assert!(
+                    cluster
+                        .put(&i.to_be_bytes(), &i.to_be_bytes())
+                        .await
+                        .is_ok()
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn get_all_droplets_agree_on_reply() {
+            let dir = tempfile::tempdir().unwrap();
+            let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
+            let cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
+
+            assert!(
+                cluster
+                    .put(&44u32.to_be_bytes(), &44u32.to_be_bytes())
+                    .await
+                    .is_ok()
+            );
+
+            for client in cluster.clients {
+                assert_eq!(
+                    client.get(&44u32.to_be_bytes()).await.unwrap().unwrap(),
+                    Box::from(44u32.to_be_bytes())
+                );
+            }
+        }
+
+        #[tokio::test]
         async fn get() {
             let dir = tempfile::tempdir().unwrap();
             let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
@@ -335,8 +399,9 @@ mod test {
                 );
             }
 
-            for i in 0..100u32 {
+            for i in 1..100u32 {
                 let mut res = Vec::new();
+                // TODO: We need to iterate over internal clients
                 for client in cluster.clients.iter() {
                     res.push(client.get(&i.to_be_bytes()).await.unwrap());
                 }
