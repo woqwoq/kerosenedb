@@ -8,7 +8,8 @@ use tonic::{
 use crate::{
     droplet::transport_types::{
         GetInternalRequest, GetRequest, PingInternalRequest, PingRequest, PutInternalRequest,
-        PutRequest, RemoveRequest, droplet_internal_service_client::DropletInternalServiceClient,
+        PutRequest, RemoveRequest, RunningAddressRequest,
+        droplet_internal_service_client::DropletInternalServiceClient,
         droplet_service_client::DropletServiceClient,
     },
     error::NetworkError,
@@ -109,6 +110,10 @@ impl DropletServiceClientWrapper {
         Request::new(PingRequest::default())
     }
 
+    fn build_running_address_request() -> Request<RunningAddressRequest> {
+        Request::new(RunningAddressRequest::default())
+    }
+
     pub async fn get(&self, key: &[u8]) -> Result<Option<Box<[u8]>>, Status> {
         self.inner
             .clone()
@@ -139,6 +144,14 @@ impl DropletServiceClientWrapper {
             .ping(Self::build_ping_request())
             .await
             .map(|_| ())
+    }
+
+    pub async fn running_addresses(&self) -> Result<Vec<String>, Status> {
+        self.inner
+            .clone()
+            .running_address(Self::build_running_address_request())
+            .await
+            .map(|response| response.into_inner().socket_address)
     }
 }
 

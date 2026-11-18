@@ -2,11 +2,14 @@ use bitcask::KeyValueDatabase;
 use tonic::{Request, Response, Status};
 
 use crate::{
-    droplet::coordinator::Droplet,
-    droplet::transport_types::{
-        self, GetInternalRequest, GetInternalResponse, GetRequest, GetResponse,
-        PingInternalRequest, PingInternalResponse, PingRequest, PingResponse, PutInternalRequest,
-        PutInternalResponse, PutRequest, PutResponse, RemoveRequest, RemoveResponse,
+    droplet::{
+        coordinator::Droplet,
+        transport_types::{
+            self, GetInternalRequest, GetInternalResponse, GetRequest, GetResponse,
+            PingInternalRequest, PingInternalResponse, PingRequest, PingResponse,
+            PutInternalRequest, PutInternalResponse, PutRequest, PutResponse, RemoveRequest,
+            RemoveResponse, RunningAddressRequest, RunningAddressResponse,
+        },
     },
     envelope::ClusterDataEnvelope,
 };
@@ -58,6 +61,15 @@ where
 
     async fn ping(&self, _request: Request<PingRequest>) -> Result<Response<PingResponse>, Status> {
         Ok(Response::new(PingResponse::default()))
+    }
+
+    async fn running_address(
+        &self,
+        _: Request<RunningAddressRequest>,
+    ) -> Result<Response<RunningAddressResponse>, Status> {
+        Ok(Response::new(RunningAddressResponse {
+            socket_address: self.peers.keys().map(|k| k.to_string()).collect(),
+        }))
     }
 }
 

@@ -24,8 +24,8 @@ pub struct Droplet<DB: KeyValueDatabase, C = Channel> {
 
     pub(super) db: Arc<DB>,
     ring: HashRing<SocketAddr>,
-    peers: HashMap<SocketAddr, DropletInternalServiceClientWrapper<C>>,
-    running_address: SocketAddr,
+    pub(super) peers: HashMap<SocketAddr, DropletInternalServiceClientWrapper<C>>,
+    pub(super) running_address: SocketAddr,
 }
 
 impl<DB: KeyValueDatabase> Clone for Droplet<DB> {

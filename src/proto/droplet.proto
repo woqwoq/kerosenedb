@@ -2,11 +2,13 @@ syntax = "proto3";
 
 package kerosenedb.droplet;
 
+// Customer-Facing Service
 service DropletService {
   rpc Get(GetRequest) returns (GetResponse) {}
   rpc Put(PutRequest) returns (PutResponse) {}
   rpc Remove(RemoveRequest) returns (RemoveResponse) {}
   rpc Ping(PingRequest) returns (PingResponse) {}
+  rpc RunningAddress(RunningAddressRequest) returns (RunningAddressResponse) {}
 }
 
 // Get
@@ -34,6 +36,13 @@ message RemoveResponse {}
 message PingRequest {}
 message PingResponse {}
 
+// RunningAddress
+message RunningAddressRequest {}
+message RunningAddressResponse {
+  repeated string socket_address = 1;
+}
+
+// Internal Service
 service DropletInternalService {
   rpc GetInternal(GetInternalRequest) returns (GetInternalResponse) {}
   rpc PutInternal(PutInternalRequest) returns (PutInternalResponse) {}
