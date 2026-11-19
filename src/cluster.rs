@@ -177,94 +177,6 @@ impl LocalCluster {
 
 #[cfg(test)]
 mod test {
-    // mod in_process_cluster {
-    //
-    //     #[test]
-    //     fn get_replicated_missing() {
-    //         let dir = tempfile::tempdir().unwrap();
-    //         let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
-    //         let cluster: ShardedDBCluster<BitcaskInstance> =
-    //             ShardedDBCluster::new(dir.path(), options).unwrap();
-    //
-    //         // Make sure when an engine returns None, we handle it properly
-    //         assert!(cluster.get(b"1").unwrap().is_none());
-    //
-    //         // Add an entry
-    //         assert!(cluster.put(b"1", b"1").is_ok());
-    //
-    //         // Remove an entry (add a tombstone envelope)
-    //         assert!(cluster.remove(b"1").is_ok());
-    //         // Make sure tombstone envelope is handled
-    //         assert!(cluster.get(b"1").unwrap().is_none());
-    //     }
-    //
-    //     #[test]
-    //     fn get_replicated_inconsistent_is_repaired() {
-    //         let dir = tempfile::tempdir().unwrap();
-    //         let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
-    //         let cluster: ShardedDBCluster<BitcaskInstance> =
-    //             ShardedDBCluster::new(dir.path(), options).unwrap();
-    //
-    //         // Fill cluster with data
-    //         assert!(cluster.put(b"1", b"1").is_ok());
-    //
-    //         // Find all of the shards that house the entry
-    //         let shards: Vec<&BitcaskInstance> = cluster
-    //             .shards
-    //             .iter()
-    //             .filter(|shard| shard.contains(b"1"))
-    //             .collect();
-    //
-    //         // Put a fresher entry into first shard
-    //         let mut mod_iter = shards.iter();
-    //         assert!(
-    //             mod_iter
-    //                 .next()
-    //                 .unwrap()
-    //                 .put(b"1", &ClusterDataEnvelope::new(b"2").encode())
-    //                 .is_ok()
-    //         );
-    //         // Completely remove the entry so that engine returns None
-    //         assert!(mod_iter.next().unwrap().remove(b"1").is_ok());
-    //
-    //         // Cluster-wide read should now return the value with the freshest timestamp and repair
-    //         // inconsistent nodes
-    //         assert_eq!(&*cluster.get(b"1").unwrap().unwrap(), b"2");
-    //
-    //         // Make sure all other nodes have been repaired
-    //         shards.iter().for_each(|shard| {
-    //             assert_eq!(
-    //                 &*ClusterDataEnvelope::decode(&shard.get(b"1").unwrap().unwrap())
-    //                     .unwrap()
-    //                     .data,
-    //                 b"2"
-    //             );
-    //         });
-    //
-    //         // Simulate a cluster-wide removal
-    //         assert!(
-    //             shards
-    //                 .first()
-    //                 .unwrap()
-    //                 .put(b"1", &ClusterDataEnvelope::tombstone().encode())
-    //                 .is_ok()
-    //         );
-    //
-    //         // Cluster-wide read should now return the value with the freshest timestamp and repair
-    //         // inconsistent nodes
-    //         assert!(cluster.get(b"1").unwrap().is_none());
-    //
-    //         // Make sure all other nodes have been repaired
-    //         shards.iter().for_each(|shard| {
-    //             assert!(
-    //                 ClusterDataEnvelope::decode(&shard.get(b"1").unwrap().unwrap())
-    //                     .unwrap()
-    //                     .is_tombstone()
-    //             );
-    //         });
-    //     }
-    // }
-
     mod distributed_cluster {
 
         use bitcask::BitcaskInstance;
@@ -447,6 +359,92 @@ mod test {
         }
 
         #[tokio::test]
+        async fn get_replicated_inconsistent_is_repaired() {
+            let dir = tempfile::tempdir().unwrap();
+            let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
+            let cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
+
+            let internal_clients = build_internal_clients_for_droplets(&cluster).await;
+
+            // Fill cluster with data
+            assert!(cluster.put(b"1", b"1").await.is_ok());
+
+            // Find all of the shards that house the entry
+            let mut relevant_droplets: Vec<DropletInternalServiceClientWrapper> = Vec::new();
+            for client in internal_clients {
+                if client.contains(b"1").await.unwrap() {
+                    relevant_droplets.push(client.clone());
+                }
+            }
+
+            // Completely remove the entry from the second droplet so that engine returns None
+            let mut mod_iter = relevant_droplets.iter();
+            assert!(
+                mod_iter
+                    .next()
+                    .unwrap()
+                    .put(b"1", &ClusterDataEnvelope::tombstone().encode())
+                    .await
+                    .is_ok()
+            );
+
+            // Put a fresher entry into first droplet
+            assert!(
+                mod_iter
+                    .next()
+                    .unwrap()
+                    .put(b"1", &ClusterDataEnvelope::new(b"2").encode())
+                    .await
+                    .is_ok()
+            );
+
+            // Given Quorum(N, R, W) = (3, 2, 2)
+            // At this point droplets store the following k:v pairs:
+            // 1. None
+            // 2. 1:2 (Freshest)
+            // 3. 1:1 (Outdated)
+
+            // Cluster-wide read should now return the value with the freshest timestamp and repair
+            // inconsistent nodes due to quorum being satisfied and latest k:v pair being used as
+            // the source of truth
+            assert_eq!(&*cluster.get(b"1").await.unwrap().unwrap(), b"2");
+
+            // Cluster-wide read will trigger repair of droplets 2 and 3, so we expect all replicas
+            // to be 1:2 consistent
+            for droplet in relevant_droplets.iter() {
+                assert_eq!(
+                    &*ClusterDataEnvelope::decode(&droplet.get(b"1").await.unwrap().unwrap())
+                        .unwrap()
+                        .data,
+                    b"2"
+                );
+            }
+
+            // Simulate a removal from the first droplet
+            assert!(
+                relevant_droplets
+                    .first()
+                    .unwrap()
+                    .put(b"1", &ClusterDataEnvelope::tombstone().encode())
+                    .await
+                    .is_ok()
+            );
+
+            // Cluster-wide read should now return the value with the freshest timestamp and repair
+            // inconsistent nodes
+            assert!(cluster.get(b"1").await.unwrap().is_none());
+
+            // Make sure all other nodes have been repaired
+            for droplet in relevant_droplets {
+                assert!(
+                    ClusterDataEnvelope::decode(&droplet.get(b"1").await.unwrap().unwrap())
+                        .unwrap()
+                        .is_tombstone()
+                );
+            }
+        }
+
+        #[tokio::test]
         async fn remove() {
             let dir = tempfile::tempdir().unwrap();
             let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
@@ -483,6 +481,30 @@ mod test {
 
             // Remaining 50 should be present
             get_assert_some(&cluster, 50, 100).await;
+        }
+
+        #[tokio::test]
+        async fn running_addresses() {
+            let dir = tempfile::tempdir().unwrap();
+            let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
+            let cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
+
+            assert!(cluster.running_addresses().await.is_ok());
+
+            // We should get an address per node requested
+            let addrs = cluster.running_addresses().await.unwrap();
+            assert_eq!(addrs.len(), options.sharding_factor);
+
+            // Make sure we can bind a client to the address and survive ping
+            for addr in addrs {
+                assert!(
+                    DropletInternalServiceClientWrapper::connect_lazy(&addr)
+                        .unwrap()
+                        .ping()
+                        .await
+                        .is_ok()
+                );
+            }
         }
 
         #[tokio::test]
