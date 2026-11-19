@@ -272,6 +272,7 @@ mod test {
         use crate::{
             cluster::{LocalCluster, SHARD_SUBDIR_FORMAT},
             droplet::client::DropletInternalServiceClientWrapper,
+            envelope::ClusterDataEnvelope,
             options::ClusterOptions,
         };
 
@@ -425,22 +426,11 @@ mod test {
             // read should redirect this here
             assert!(cluster.get(&44u32.to_be_bytes()).await.unwrap().is_none());
 
-            for i in 0..100u32 {
-                assert!(
-                    cluster
-                        .put(&i.to_be_bytes(), &i.to_be_bytes())
-                        .await
-                        .is_ok()
-                );
-            }
+            // Write 100 entries
+            put_assert_ok(&cluster, 0, 100).await;
 
             // Make sure cluster succeeds the distributed read across all values
-            for i in 0..100u32 {
-                assert_eq!(
-                    cluster.get(&i.to_be_bytes()).await.unwrap(),
-                    Some(Box::from(i.to_be_bytes()))
-                );
-            }
+            get_assert_some(&cluster, 0, 100).await;
 
             // Make sure every node succeeds a direct internal read
             for i in 0..100u32 {
@@ -468,19 +458,31 @@ mod test {
             // read should redirect this here
             assert!(cluster.get(&44u32.to_be_bytes()).await.unwrap().is_none());
 
-            for i in 0..100u32 {
-                assert!(
-                    cluster
-                        .put(&i.to_be_bytes(), &i.to_be_bytes())
-                        .await
-                        .is_ok()
-                );
-            }
+            // Remove an entry, so that a tombstone envelope is written
+            assert!(cluster.remove(&44u32.to_be_bytes()).await.is_ok());
+            assert!(cluster.get(&44u32.to_be_bytes()).await.unwrap().is_none());
 
+            // Write 100 entries
+            put_assert_ok(&cluster, 0, 100).await;
+
+            // Remove first 50 entries and assert their absence cluster-wide
             for i in 0..50u32 {
                 assert!(cluster.remove(&i.to_be_bytes()).await.is_ok());
                 assert!(cluster.get(&i.to_be_bytes()).await.unwrap().is_none());
+
+                // The replica nodes nodes that used to contain the value should now have the tombstone envelope only
+                let mut p = 0;
+                for client in internal_clients.iter() {
+                    if let Some(bytes) = client.get(&i.to_be_bytes()).await.unwrap() {
+                        assert!(ClusterDataEnvelope::decode(&bytes).unwrap().is_tombstone());
+                        p += 1;
+                    }
+                }
+                assert_eq!(p, options.cluster_quorum.n_replicas);
             }
+
+            // Remaining 50 should be present
+            get_assert_some(&cluster, 50, 100).await;
         }
 
         #[tokio::test]
@@ -489,8 +491,10 @@ mod test {
             let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
             let cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
 
+            // The value is unknown to the engine
             assert!(!cluster.contains(&44u32.to_be_bytes()).await.unwrap());
 
+            // Write 100 values and assert their presence across the cluster
             for i in 0..100u32 {
                 assert!(
                     cluster
