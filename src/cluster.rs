@@ -164,6 +164,15 @@ impl LocalCluster {
             .await
             .map_err(|e| ClusterError::DropletError(DropletError::PeerError(e)))
     }
+
+    pub async fn contains(&self, key: &[u8]) -> Result<bool, ClusterError> {
+        self.clients
+            .first()
+            .ok_or(DropletError::EmptyCluster)?
+            .contains(key)
+            .await
+            .map_err(|e| ClusterError::DropletError(DropletError::PeerError(e)))
+    }
 }
 
 #[cfg(test)]
@@ -285,6 +294,27 @@ mod test {
             clients
         }
 
+        // TODO: Clean up the rest of unit tests with these
+        async fn put_assert_ok(cluster: &LocalCluster, start: usize, end: usize) {
+            for i in (start as u32)..(end as u32) {
+                assert!(
+                    cluster
+                        .put(&i.to_be_bytes(), &i.to_be_bytes())
+                        .await
+                        .is_ok()
+                );
+            }
+        }
+
+        async fn get_assert_some(cluster: &LocalCluster, start: usize, end: usize) {
+            for i in (start as u32)..(end as u32) {
+                assert_eq!(
+                    cluster.get(&i.to_be_bytes()).await.unwrap().unwrap(),
+                    Box::from(i.to_be_bytes())
+                );
+            }
+        }
+
         #[tokio::test]
         async fn start() {
             let dir = tempfile::tempdir().unwrap();
@@ -359,14 +389,7 @@ mod test {
             let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
             let cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
 
-            for i in 0..100u32 {
-                assert!(
-                    cluster
-                        .put(&i.to_be_bytes(), &i.to_be_bytes())
-                        .await
-                        .is_ok()
-                );
-            }
+            put_assert_ok(&cluster, 0, 100).await;
         }
 
         #[tokio::test]
@@ -398,6 +421,10 @@ mod test {
 
             let internal_clients = build_internal_clients_for_droplets(&cluster).await;
 
+            // Every Droplet hasn't yet seen the entry, so the engine will return None, distributed
+            // read should redirect this here
+            assert!(cluster.get(&44u32.to_be_bytes()).await.unwrap().is_none());
+
             for i in 0..100u32 {
                 assert!(
                     cluster
@@ -426,6 +453,57 @@ mod test {
                     res.iter().filter(|res| res.is_some()).count(),
                     options.cluster_quorum.n_replicas
                 );
+            }
+        }
+
+        #[tokio::test]
+        async fn remove() {
+            let dir = tempfile::tempdir().unwrap();
+            let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
+            let cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
+
+            let internal_clients = build_internal_clients_for_droplets(&cluster).await;
+
+            // Every Droplet hasn't yet seen the entry, so the engine will return None, distributed
+            // read should redirect this here
+            assert!(cluster.get(&44u32.to_be_bytes()).await.unwrap().is_none());
+
+            for i in 0..100u32 {
+                assert!(
+                    cluster
+                        .put(&i.to_be_bytes(), &i.to_be_bytes())
+                        .await
+                        .is_ok()
+                );
+            }
+
+            for i in 0..50u32 {
+                assert!(cluster.remove(&i.to_be_bytes()).await.is_ok());
+                assert!(cluster.get(&i.to_be_bytes()).await.unwrap().is_none());
+            }
+        }
+
+        #[tokio::test]
+        async fn contains() {
+            let dir = tempfile::tempdir().unwrap();
+            let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
+            let cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
+
+            assert!(!cluster.contains(&44u32.to_be_bytes()).await.unwrap());
+
+            for i in 0..100u32 {
+                assert!(
+                    cluster
+                        .put(&i.to_be_bytes(), &i.to_be_bytes())
+                        .await
+                        .is_ok()
+                );
+                assert!(cluster.contains(&i.to_be_bytes()).await.unwrap());
+            }
+
+            for i in 0..50u32 {
+                assert!(cluster.remove(&i.to_be_bytes()).await.is_ok());
+                assert!(!cluster.contains(&i.to_be_bytes()).await.unwrap());
             }
         }
     }

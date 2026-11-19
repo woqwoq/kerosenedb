@@ -231,6 +231,10 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         Ok(None)
     }
 
+    pub async fn contains_coordinated(&self, k: &[u8]) -> Result<bool, DropletError> {
+        Ok(self.get_coordinated(k).await?.is_some())
+    }
+
     async fn patch_inconsistent_shards(
         &self,
         dbs_to_patch: &[SocketAddr],

@@ -5,10 +5,12 @@ use crate::{
     droplet::{
         coordinator::Droplet,
         transport_types::{
-            self, GetInternalRequest, GetInternalResponse, GetRequest, GetResponse,
-            PingInternalRequest, PingInternalResponse, PingRequest, PingResponse,
-            PutInternalRequest, PutInternalResponse, PutRequest, PutResponse, RemoveRequest,
-            RemoveResponse, RunningAddressRequest, RunningAddressResponse,
+            self, ContainsInternalRequest, ContainsInternalResponse, ContainsRequest,
+            ContainsResponse, GetInternalRequest, GetInternalResponse, GetRequest, GetResponse,
+            KeysRequest, KeysResponse, LengthRequest, LengthResponse, PingInternalRequest,
+            PingInternalResponse, PingRequest, PingResponse, PutInternalRequest,
+            PutInternalResponse, PutRequest, PutResponse, RemoveRequest, RemoveResponse,
+            RunningAddressRequest, RunningAddressResponse,
         },
     },
     envelope::ClusterDataEnvelope,
@@ -71,6 +73,26 @@ where
             socket_address: self.peers.keys().map(|k| k.to_string()).collect(),
         }))
     }
+
+    async fn contains(
+        &self,
+        request: Request<ContainsRequest>,
+    ) -> Result<Response<ContainsResponse>, Status> {
+        let inner = request.into_inner();
+
+        match self.contains_coordinated(&inner.key).await {
+            Ok(contains) => Ok(Response::new(ContainsResponse { contains })),
+            Err(e) => Err(Status::internal(format!("{e}"))),
+        }
+    }
+
+    async fn length(&self, _: Request<LengthRequest>) -> Result<Response<LengthResponse>, Status> {
+        todo!()
+    }
+
+    async fn keys(&self, _: Request<KeysRequest>) -> Result<Response<KeysResponse>, Status> {
+        todo!()
+    }
 }
 
 // Internal Droplet Service Implementation
@@ -111,5 +133,16 @@ where
         _: Request<PingInternalRequest>,
     ) -> Result<Response<PingInternalResponse>, Status> {
         Ok(Response::new(PingInternalResponse::default()))
+    }
+
+    async fn contains_internal(
+        &self,
+        request: Request<ContainsInternalRequest>,
+    ) -> Result<Response<ContainsInternalResponse>, Status> {
+        let inner = request.into_inner();
+
+        Ok(Response::new(ContainsInternalResponse {
+            contains: self.db.contains(&inner.key),
+        }))
     }
 }

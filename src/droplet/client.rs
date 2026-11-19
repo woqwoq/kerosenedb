@@ -7,9 +7,9 @@ use tonic::{
 
 use crate::{
     droplet::transport_types::{
-        GetInternalRequest, GetRequest, PingInternalRequest, PingRequest, PutInternalRequest,
-        PutRequest, RemoveRequest, RunningAddressRequest,
-        droplet_internal_service_client::DropletInternalServiceClient,
+        ContainsInternalRequest, ContainsRequest, GetInternalRequest, GetRequest,
+        PingInternalRequest, PingRequest, PutInternalRequest, PutRequest, RemoveRequest,
+        RunningAddressRequest, droplet_internal_service_client::DropletInternalServiceClient,
         droplet_service_client::DropletServiceClient,
     },
     error::NetworkError,
@@ -50,6 +50,10 @@ impl DropletInternalServiceClientWrapper {
         Request::new(PingInternalRequest::default())
     }
 
+    fn build_contains_internal_request(key: &[u8]) -> Request<ContainsInternalRequest> {
+        Request::new(ContainsInternalRequest { key: key.to_vec() })
+    }
+
     pub async fn get(&self, key: &[u8]) -> Result<Option<Box<[u8]>>, Status> {
         self.inner
             .clone()
@@ -72,6 +76,14 @@ impl DropletInternalServiceClientWrapper {
             .ping_internal(Self::build_ping_internal_request())
             .await
             .map(|_| ())
+    }
+
+    pub async fn contains(&self, key: &[u8]) -> Result<bool, Status> {
+        self.inner
+            .clone()
+            .contains_internal(Self::build_contains_internal_request(key))
+            .await
+            .map(|response| response.into_inner().contains)
     }
 }
 
@@ -112,6 +124,10 @@ impl DropletServiceClientWrapper {
 
     fn build_running_address_request() -> Request<RunningAddressRequest> {
         Request::new(RunningAddressRequest::default())
+    }
+
+    fn build_contains_request(key: &[u8]) -> Request<ContainsRequest> {
+        Request::new(ContainsRequest { key: key.to_vec() })
     }
 
     pub async fn get(&self, key: &[u8]) -> Result<Option<Box<[u8]>>, Status> {
@@ -165,10 +181,18 @@ impl DropletServiceClientWrapper {
             })
             .and_then(|e| e)
     }
+
+    pub async fn contains(&self, key: &[u8]) -> Result<bool, Status> {
+        self.inner
+            .clone()
+            .contains(Self::build_contains_request(key))
+            .await
+            .map(|response| response.into_inner().contains)
+    }
 }
 
 #[cfg(test)]
-mod test {
+mod internal {
     use std::net::SocketAddr;
 
     use bitcask::BitcaskInstance;
@@ -180,8 +204,8 @@ mod test {
             client::{DropletInternalServiceClientWrapper, socket_addr_to_url},
             coordinator::Droplet,
             transport_types::{
-                GetInternalRequest, PingInternalRequest, PutInternalRequest,
-                droplet_internal_service_server::DropletInternalServiceServer,
+                ContainsInternalRequest, GetInternalRequest, PingInternalRequest,
+                PutInternalRequest, droplet_internal_service_server::DropletInternalServiceServer,
                 droplet_service_server::DropletServiceServer,
             },
         },
@@ -263,6 +287,18 @@ mod test {
         );
     }
 
+    #[test]
+    fn build_contains_internal_request() {
+        assert_eq!(
+            DropletInternalServiceClientWrapper::build_contains_internal_request(b"hello world")
+                .into_inner(),
+            Request::new(ContainsInternalRequest {
+                key: b"hello world".to_vec()
+            })
+            .into_inner()
+        );
+    }
+
     #[tokio::test]
     async fn ping() {
         let (addr, _droplet) = start_droplet(&"[::1]:0".parse().unwrap()).await;
@@ -297,6 +333,22 @@ mod test {
                 client.get(&i.to_be_bytes()).await.unwrap().unwrap(),
                 Box::from(i.to_be_bytes())
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn contains() {
+        let (addr, _droplet) = start_droplet(&"[::1]:0".parse().unwrap()).await;
+        let client = DropletInternalServiceClientWrapper::connect_lazy(&addr).unwrap();
+
+        assert!(!client.contains(&0u32.to_be_bytes()).await.unwrap());
+
+        for i in 0..100u32 {
+            assert!(client.put(&i.to_be_bytes(), &i.to_be_bytes()).await.is_ok());
+        }
+
+        for i in 0..100u32 {
+            assert!(client.contains(&i.to_be_bytes()).await.unwrap());
         }
     }
 }

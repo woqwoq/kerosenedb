@@ -9,6 +9,9 @@ service DropletService {
   rpc Remove(RemoveRequest) returns (RemoveResponse) {}
   rpc Ping(PingRequest) returns (PingResponse) {}
   rpc RunningAddress(RunningAddressRequest) returns (RunningAddressResponse) {}
+  rpc Contains(ContainsRequest) returns (ContainsResponse) {}
+  rpc Length(LengthRequest) returns (LengthResponse) {}
+  rpc Keys(KeysRequest) returns (KeysResponse) {}
 }
 
 // Get
@@ -42,11 +45,30 @@ message RunningAddressResponse {
   repeated string socket_address = 1;
 }
 
+// Contains
+message ContainsRequest {
+  bytes key = 1;
+}
+message ContainsResponse {
+  bool contains = 1;
+}
+
+// Length
+message LengthRequest {}
+message LengthResponse {}
+
+// Keys
+message KeysRequest {}
+message KeysResponse {
+  repeated bytes keys = 1;
+}
+
 // Internal Service
 service DropletInternalService {
   rpc GetInternal(GetInternalRequest) returns (GetInternalResponse) {}
   rpc PutInternal(PutInternalRequest) returns (PutInternalResponse) {}
   rpc PingInternal(PingInternalRequest) returns (PingInternalResponse) {}
+  rpc ContainsInternal(ContainsInternalRequest) returns (ContainsInternalResponse) {}
 }
 
 // Get
@@ -67,3 +89,11 @@ message PutInternalResponse {}
 // Ping
 message PingInternalRequest {}
 message PingInternalResponse {}
+
+// Contains
+message ContainsInternalRequest {
+  bytes key = 1;
+}
+message ContainsInternalResponse {
+  bool contains = 1;
+}
