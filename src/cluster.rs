@@ -179,6 +179,8 @@ impl LocalCluster {
 mod test {
     mod distributed_cluster {
 
+        use std::error::Error;
+
         use bitcask::{BitcaskInstance, error::BitcaskError, options::BitcaskOptions};
         use tonic::Status;
 
@@ -535,24 +537,37 @@ mod test {
             }
         }
 
+        fn assert_error_must_contain<E: Error>(err: E, keywords: &[&str]) {
+            let err = err.to_string();
+            for keyword in keywords {
+                assert!(err.contains(keyword));
+            }
+        }
+
         #[tokio::test]
         async fn startup_fail() {
             let dir = tempfile::tempdir().unwrap();
+            // DatafileMaxSize has to be greater than 21 bytes
             let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default().node_options(
                 BitcaskOptions::default()
                     .datafile_max_size(bitcask::options::DatafileMaxSize::SoftCappedBytes(0)),
             );
 
+            // Invoke a validation failure during engine startup
+            let Err(err) = LocalCluster::start(dir.path(), options.clone()) else {
+                panic!("expected startup to fail");
+            };
+
             assert!(matches!(
-                LocalCluster::start(dir.path(), options.clone()),
-                Err(crate::error::ClusterError::DropletError(
-                    DropletError::EngineStartupFailure
-                ))
+                err,
+                crate::error::ClusterError::DropletError(DropletError::EngineStartupFailure(_))
             ));
+
+            assert_error_must_contain(err, &["field datafile_max_size has to be greater than 21"]);
         }
 
         #[tokio::test]
-        async fn put_fail() {
+        async fn put_and_remove_quorum_fail() {
             let dir = tempfile::tempdir().unwrap();
             let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default().node_options(
                 BitcaskOptions::default()
@@ -560,21 +575,25 @@ mod test {
             );
             let cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
 
-            let put_result = cluster.put(&1u32.to_be_bytes(), &1u32.to_be_bytes()).await;
+            // Invoke an engine write failure due to written entry being larger than the allowed
+            // datafile size
+            let Err(err) = cluster.put(&1u32.to_be_bytes(), &1u32.to_be_bytes()).await else {
+                panic!("expected error");
+            };
+
             assert!(matches!(
-                put_result,
-                Err(ClusterError::DropletError(DropletError::PeerError(_)))
+                err,
+                ClusterError::DropletError(DropletError::PeerError(_))
             ));
-
-            let err = put_result.unwrap_err();
-
-            assert!(format!("{}", err).contains("quorum error"));
-            assert!(format!("{}", err).contains("bitcask put failure"));
-
-            // 21B header + 8B data + 9B envelope = 38B
-            assert!(format!("{}", err).contains(
-                "record of 38 bytes is larger than the maximum datafile size and cannot be written"
-            ));
+            assert_error_must_contain(
+                err,
+                &[
+                    "quorum error",
+                    "bitcask put failure",
+                    // 21B header + 8B data + 9B envelope = 38B
+                    "record of 38 bytes is larger than the maximum datafile size and cannot be written",
+                ],
+            );
         }
     }
 }

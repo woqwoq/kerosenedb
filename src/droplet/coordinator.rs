@@ -53,10 +53,10 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
     ) -> Result<Self, DropletError> {
         let mut dir = dir.to_path_buf();
         dir.push(format!("{SHARD_SUBDIR_FORMAT}{id}"));
-        let db = Arc::new(
-            DB::open(&dir, options.node_options.clone())
-                .map_err(|_| DropletError::EngineStartupFailure)?,
-        );
+        let db =
+            Arc::new(DB::open(&dir, options.node_options.clone()).map_err(|e| {
+                DropletError::EngineStartupFailure(Status::internal(e.to_string()))
+            })?);
 
         let mut ring = HashRing::default();
         let mut peers = HashMap::new();

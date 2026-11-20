@@ -15,8 +15,8 @@ pub enum ClusterError {
 // Coordinator-level errors
 #[derive(Error, Debug)]
 pub enum DropletError {
-    #[error("unexpected error while starting a storage engine")]
-    EngineStartupFailure,
+    #[error("unexpected error while starting a storage engine: {0}")]
+    EngineStartupFailure(Status),
     #[error("the consistent hash ring is not synchronized to the list of known Droplets")]
     RingNotSynchronized,
     #[error("quorum error: {0}")]
