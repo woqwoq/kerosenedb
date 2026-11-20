@@ -179,12 +179,14 @@ impl LocalCluster {
 mod test {
     mod distributed_cluster {
 
-        use bitcask::BitcaskInstance;
+        use bitcask::{BitcaskInstance, error::BitcaskError, options::BitcaskOptions};
+        use tonic::Status;
 
         use crate::{
             cluster::{LocalCluster, SHARD_SUBDIR_FORMAT},
             droplet::client::DropletInternalServiceClientWrapper,
             envelope::ClusterDataEnvelope,
+            error::{ClusterError, DropletError},
             options::ClusterOptions,
         };
 
@@ -531,6 +533,48 @@ mod test {
                 assert!(cluster.remove(&i.to_be_bytes()).await.is_ok());
                 assert!(!cluster.contains(&i.to_be_bytes()).await.unwrap());
             }
+        }
+
+        #[tokio::test]
+        async fn startup_fail() {
+            let dir = tempfile::tempdir().unwrap();
+            let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default().node_options(
+                BitcaskOptions::default()
+                    .datafile_max_size(bitcask::options::DatafileMaxSize::SoftCappedBytes(0)),
+            );
+
+            assert!(matches!(
+                LocalCluster::start(dir.path(), options.clone()),
+                Err(crate::error::ClusterError::DropletError(
+                    DropletError::EngineStartupFailure
+                ))
+            ));
+        }
+
+        #[tokio::test]
+        async fn put_fail() {
+            let dir = tempfile::tempdir().unwrap();
+            let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default().node_options(
+                BitcaskOptions::default()
+                    .datafile_max_size(bitcask::options::DatafileMaxSize::HardCappedBytes(22)),
+            );
+            let cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
+
+            let put_result = cluster.put(&1u32.to_be_bytes(), &1u32.to_be_bytes()).await;
+            assert!(matches!(
+                put_result,
+                Err(ClusterError::DropletError(DropletError::PeerError(_)))
+            ));
+
+            let err = put_result.unwrap_err();
+
+            assert!(format!("{}", err).contains("quorum error"));
+            assert!(format!("{}", err).contains("bitcask put failure"));
+
+            // 21B header + 8B data + 9B envelope = 38B
+            assert!(format!("{}", err).contains(
+                "record of 38 bytes is larger than the maximum datafile size and cannot be written"
+            ));
         }
     }
 }
