@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     net::{SocketAddr, TcpListener},
     path::{Path, PathBuf},
 };
@@ -25,8 +26,8 @@ pub const DEFAULT_SHARD_FACTOR: usize = 3;
 
 pub struct LocalCluster<C = Channel> {
     dir: PathBuf, // When we dynamically add a node we want to know where to start it up
-    handles: Vec<DropletHandle>, // Handles to background jobs serving the Droplets
-    clients: Vec<DropletServiceClientWrapper<C>>, // Customer-facing clients for every Droplet node
+    handles: HashMap<SocketAddr, DropletHandle>, // Handles to background jobs serving the Droplets
+    clients: HashMap<SocketAddr, DropletServiceClientWrapper<C>>, // Customer-facing clients for every Droplet node
 }
 
 pub struct DropletHandle {
@@ -70,8 +71,8 @@ impl LocalCluster {
         DB::Options: Send + Sync + 'static,
     {
         let root_base = dir.to_path_buf();
-        let mut handles = Vec::with_capacity(options.sharding_factor);
-        let mut clients = Vec::with_capacity(options.sharding_factor);
+        let mut handles = HashMap::with_capacity(options.sharding_factor);
+        let mut clients = HashMap::with_capacity(options.sharding_factor);
 
         let available_addresses = Self::get_available_addresses(options.sharding_factor)?;
 
@@ -97,13 +98,16 @@ impl LocalCluster {
                     .await
                     .unwrap();
             });
-            handles.push(DropletHandle::new(task, shutdown_tx));
+            handles.insert(addr, DropletHandle::new(task, shutdown_tx));
 
-            clients.push(DropletServiceClientWrapper::connect_lazy(
-                available_addresses
-                    .get(i)
-                    .ok_or(NetworkError::AddressOutOfBounds)?,
-            )?);
+            clients.insert(
+                addr,
+                DropletServiceClientWrapper::connect_lazy(
+                    available_addresses
+                        .get(i)
+                        .ok_or(NetworkError::AddressOutOfBounds)?,
+                )?,
+            );
         }
 
         Ok(Self {
@@ -113,28 +117,30 @@ impl LocalCluster {
         })
     }
 
+    fn get_client(&self) -> Result<&DropletServiceClientWrapper, ClusterError> {
+        Ok(self
+            .clients
+            .values()
+            .next()
+            .ok_or(DropletError::EmptyCluster)?)
+    }
+
     pub async fn get(&self, key: &[u8]) -> Result<Option<Box<[u8]>>, ClusterError> {
-        self.clients
-            .first()
-            .ok_or(DropletError::EmptyCluster)?
+        self.get_client()?
             .get(key)
             .await
             .map_err(|e| ClusterError::DropletError(DropletError::PeerError(e)))
     }
 
     pub async fn put(&self, key: &[u8], value: &[u8]) -> Result<(), ClusterError> {
-        self.clients
-            .first()
-            .ok_or(DropletError::EmptyCluster)?
+        self.get_client()?
             .put(key, value)
             .await
             .map_err(|e| ClusterError::DropletError(DropletError::PeerError(e)))
     }
 
     pub async fn remove(&self, key: &[u8]) -> Result<(), ClusterError> {
-        self.clients
-            .first()
-            .ok_or(DropletError::EmptyCluster)?
+        self.get_client()?
             .remove(key)
             .await
             .map_err(|e| ClusterError::DropletError(DropletError::PeerError(e)))
@@ -142,7 +148,7 @@ impl LocalCluster {
 
     pub async fn ping_all(&self) -> Result<(), Vec<ClusterError>> {
         let mut errs = Vec::new();
-        for c in &self.clients {
+        for c in self.clients.values() {
             if let Err(e) = c.ping().await {
                 println!("error during ping_all");
                 errs.push(ClusterError::DropletError(DropletError::PeerError(e)));
@@ -157,18 +163,14 @@ impl LocalCluster {
     }
 
     pub async fn running_addresses(&self) -> Result<Vec<SocketAddr>, ClusterError> {
-        self.clients
-            .first()
-            .ok_or(DropletError::EmptyCluster)?
+        self.get_client()?
             .running_addresses()
             .await
             .map_err(|e| ClusterError::DropletError(DropletError::PeerError(e)))
     }
 
     pub async fn contains(&self, key: &[u8]) -> Result<bool, ClusterError> {
-        self.clients
-            .first()
-            .ok_or(DropletError::EmptyCluster)?
+        self.get_client()?
             .contains(key)
             .await
             .map_err(|e| ClusterError::DropletError(DropletError::PeerError(e)))
@@ -181,8 +183,7 @@ mod test {
 
         use std::error::Error;
 
-        use bitcask::{BitcaskInstance, error::BitcaskError, options::BitcaskOptions};
-        use tonic::Status;
+        use bitcask::{BitcaskInstance, options::BitcaskOptions};
 
         use crate::{
             cluster::{LocalCluster, SHARD_SUBDIR_FORMAT},
@@ -198,8 +199,7 @@ mod test {
             let mut clients = Vec::new();
 
             for addr in cluster
-                .clients
-                .first()
+                .get_client()
                 .unwrap()
                 .running_addresses()
                 .await
@@ -242,7 +242,7 @@ mod test {
             let Ok(cluster) = cluster else { panic!() };
 
             // Verify all nodes are responsive
-            for client in cluster.clients.iter() {
+            for client in cluster.clients.values() {
                 assert!(client.ping().await.is_ok());
             }
 
@@ -260,10 +260,11 @@ mod test {
             let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
             let mut cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
 
-            let handle = cluster.handles.remove(0);
+            let first = *cluster.handles.keys().next().unwrap();
+            let handle = cluster.handles.remove(&first).unwrap();
             handle.abort().await;
 
-            assert!(cluster.clients.get_mut(0).unwrap().ping().await.is_err());
+            assert!(cluster.clients.get(&first).unwrap().ping().await.is_err());
         }
 
         #[tokio::test]
@@ -276,14 +277,15 @@ mod test {
             assert!(cluster.ping_all().await.is_ok());
 
             // Kill a node
-            let handle = cluster.handles.remove(0);
+            let first = *cluster.handles.keys().next().unwrap();
+            let handle = cluster.handles.remove(&first).unwrap();
             handle.abort().await;
 
             // Make sure a client is stil live
             assert_eq!(cluster.clients.len(), options.sharding_factor);
 
             // The killed node should fail a singular ping
-            assert!(cluster.clients.first().unwrap().ping().await.is_err());
+            assert!(cluster.get_client().unwrap().ping().await.is_err());
 
             // One node doesn't repond - expect a failure
             assert_eq!(cluster.ping_all().await.unwrap_err().len(), 1);
@@ -322,7 +324,7 @@ mod test {
                     .is_ok()
             );
 
-            for client in cluster.clients {
+            for client in cluster.clients.values() {
                 assert_eq!(
                     client.get(&44u32.to_be_bytes()).await.unwrap().unwrap(),
                     Box::from(44u32.to_be_bytes())
@@ -594,6 +596,43 @@ mod test {
                     "record of 38 bytes is larger than the maximum datafile size and cannot be written",
                 ],
             );
+        }
+
+        #[tokio::test]
+        async fn put_when_node_missing() {
+            let dir = tempfile::tempdir().unwrap();
+            let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
+            let cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
+
+            // n replicas should now contain the entry
+            assert!(
+                cluster
+                    .put(&1u32.to_be_bytes(), &1u32.to_be_bytes())
+                    .await
+                    .is_ok()
+            );
+
+            // Find those replicas
+            for addr in cluster
+                .get_client()
+                .unwrap()
+                .running_addresses()
+                .await
+                .unwrap()
+            {
+                if DropletInternalServiceClientWrapper::connect_lazy(&addr)
+                    .unwrap()
+                    .contains(&1u32.to_be_bytes())
+                    .await
+                    .unwrap()
+                {
+                    // TODO: Kill the node and break out from the loop
+                    break;
+                }
+            }
+
+            // TODO: Perform another write of the same key. The node we have just killed should not
+            // respond, but the write should still go through
         }
     }
 }
