@@ -186,7 +186,7 @@ mod test {
         use bitcask::{BitcaskInstance, options::BitcaskOptions};
 
         use crate::{
-            cluster::{LocalCluster, SHARD_SUBDIR_FORMAT},
+            cluster::{DropletHandle, LocalCluster, SHARD_SUBDIR_FORMAT},
             droplet::client::DropletInternalServiceClientWrapper,
             envelope::ClusterDataEnvelope,
             error::{ClusterError, DropletError},
@@ -285,7 +285,7 @@ mod test {
             assert_eq!(cluster.clients.len(), options.sharding_factor);
 
             // The killed node should fail a singular ping
-            assert!(cluster.get_client().unwrap().ping().await.is_err());
+            assert!(cluster.clients.get(&first).unwrap().ping().await.is_err());
 
             // One node doesn't repond - expect a failure
             assert_eq!(cluster.ping_all().await.unwrap_err().len(), 1);
@@ -602,7 +602,7 @@ mod test {
         async fn put_when_node_missing() {
             let dir = tempfile::tempdir().unwrap();
             let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
-            let cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
+            let mut cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
 
             // n replicas should now contain the entry
             assert!(
@@ -613,10 +613,12 @@ mod test {
             );
 
             // Find those replicas
+            let mut relevant_droplets: Vec<DropletHandle> = Vec::new();
             for addr in cluster
                 .get_client()
                 .unwrap()
-                .running_addresses()
+                .running_addresses() // Can directly read running
+                // addresses from client/droplet hashmap, but use API because customers will too
                 .await
                 .unwrap()
             {
@@ -626,13 +628,36 @@ mod test {
                     .await
                     .unwrap()
                 {
-                    // TODO: Kill the node and break out from the loop
-                    break;
+                    relevant_droplets.push(cluster.handles.remove(&addr).unwrap());
+                    cluster.clients.remove(&addr).unwrap();
                 }
             }
 
-            // TODO: Perform another write of the same key. The node we have just killed should not
+            // Kill first replica containing the entry
+            relevant_droplets.remove(0).abort().await;
+
+            // Perform another write of the same key. The node we have just killed should not
             // respond, but the write should still go through
+            assert!(
+                cluster
+                    .put(&1u32.to_be_bytes(), &1u32.to_be_bytes())
+                    .await
+                    .is_ok()
+            );
+
+            // Kill second replica containing the entry (Break Quorum)
+            relevant_droplets.remove(0).abort().await;
+
+            // We expect a quorum failure
+            let Err(err) = cluster.put(&1u32.to_be_bytes(), &1u32.to_be_bytes()).await else {
+                panic!("expected error");
+            };
+
+            assert!(matches!(
+                err,
+                ClusterError::DropletError(DropletError::PeerError(_))
+            ));
+            assert_error_must_contain(err, &["quorum error", "ConnectError"]);
         }
     }
 }
