@@ -11,8 +11,8 @@ use tonic::{Status, transport::Channel};
 use crate::{
     cluster::SHARD_SUBDIR_FORMAT,
     droplet::client::DropletInternalServiceClientWrapper,
-    envelope::ClusterDataEnvelope,
-    error::{ClusterError, DropletError, QuorumError},
+    envelope::{ClusterDataEnvelope, ClusterDataEnvelopeHeader, KeyEntry},
+    error::{DropletError, QuorumError},
     options::ClusterOptions,
     ring::HashRing,
 };
@@ -240,7 +240,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         dbs_to_patch: &[SocketAddr],
         k: &[u8],
         newest: &ClusterDataEnvelope,
-    ) -> Result<(), ClusterError> {
+    ) -> Result<(), DropletError> {
         for db_to_patch in dbs_to_patch {
             let Some(db) = self.peers.get(db_to_patch) else {
                 continue;
@@ -252,5 +252,25 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
                 .map_err(DropletError::ReadPatchError);
         }
         Ok(())
+    }
+
+    pub fn keys_internal(&self) -> Result<Vec<KeyEntry>, DropletError> {
+        let mut keys = Vec::new();
+        for key in self.db.keys() {
+            let Some(bytes) = self
+                .db
+                .get(&key)
+                .map_err(|e| DropletError::EngineFailure(Status::internal(format!("{e}"))))?
+            else {
+                continue;
+            };
+
+            match ClusterDataEnvelopeHeader::decode(&bytes) {
+                Ok(envelope) => keys.push(KeyEntry::new(key, envelope)),
+                Err(e) => return Err(DropletError::ClusterDataEnvelopeError(e)), // Corrupted data, so we skip for now
+            }
+        }
+
+        Ok(keys)
     }
 }

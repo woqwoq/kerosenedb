@@ -15,6 +15,8 @@ pub enum ClusterError {
 // Coordinator-level errors
 #[derive(Error, Debug)]
 pub enum DropletError {
+    #[error("unexpected failure of a storage engine: {0}")]
+    EngineFailure(Status),
     #[error("unexpected error while starting a storage engine: {0}")]
     EngineStartupFailure(Status),
     #[error("the consistent hash ring is not synchronized to the list of known Droplets")]
@@ -59,4 +61,6 @@ pub enum ClusterDataEnvelopeError {
     Conversion(#[from] TryFromSliceError),
     #[error("unsufficient size of the data evenlope")]
     UndersizedEnvelopeHeader,
+    #[error("unexpected error while decoding an RPC Key payload")]
+    RpcDecodeError,
 }

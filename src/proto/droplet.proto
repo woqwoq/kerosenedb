@@ -69,6 +69,7 @@ service DropletInternalService {
   rpc PutInternal(PutInternalRequest) returns (PutInternalResponse) {}
   rpc PingInternal(PingInternalRequest) returns (PingInternalResponse) {}
   rpc ContainsInternal(ContainsInternalRequest) returns (ContainsInternalResponse) {}
+  rpc KeysInternal(KeysInternalRequest) returns (KeysInternalResponse) {}
 }
 
 // Get
@@ -96,4 +97,19 @@ message ContainsInternalRequest {
 }
 message ContainsInternalResponse {
   bool contains = 1;
+}
+
+message KeysInternalRequest {}
+message KeysInternalResponse {
+  message RpcKeyEntry {
+    message RpcClusterDataEnvelopeHeader {
+      bool is_tombstone = 1;
+      uint64 timestamp = 2;
+    }
+
+    bytes key = 1;
+    RpcClusterDataEnvelopeHeader header = 2;
+  }
+
+  repeated RpcKeyEntry keys = 1;
 }

@@ -1,16 +1,69 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::error::ClusterDataEnvelopeError;
+use crate::{
+    droplet::transport_types::keys_internal_response::{
+        RpcKeyEntry, rpc_key_entry::RpcClusterDataEnvelopeHeader,
+    },
+    error::ClusterDataEnvelopeError,
+};
 
 const DATA_ENVELOPE_TOMBSTONE_FLAG_SIZE_BYTES: usize = 1;
 const DATA_ENVELOPE_TIMESTAMP_SIZE_BYTES: usize = 8;
 
 const DATA_ENVELOPE_HEADER_SIZE_BYTES: usize = 9;
 
+// Drop this in favor of proto-defined types
+pub struct KeyEntry {
+    pub key: Box<[u8]>,
+    pub header: ClusterDataEnvelopeHeader,
+}
+
+impl KeyEntry {
+    pub fn new(key: Box<[u8]>, header: ClusterDataEnvelopeHeader) -> Self {
+        Self { key, header }
+    }
+
+    pub fn from_rpc(rpc: RpcKeyEntry) -> Result<Self, ClusterDataEnvelopeError> {
+        Ok(Self {
+            key: rpc.key.into_boxed_slice(),
+            header: ClusterDataEnvelopeHeader::from(
+                rpc.header.ok_or(ClusterDataEnvelopeError::RpcDecodeError)?,
+            ),
+        })
+    }
+}
+
+impl From<KeyEntry> for RpcKeyEntry {
+    fn from(value: KeyEntry) -> Self {
+        Self {
+            key: value.key.into_vec(),
+            header: Some(value.header.into()),
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub struct ClusterDataEnvelopeHeader {
     pub is_tombstone: u8, // 0 - false, 1 - true
     pub timestamp: u64,
+}
+
+impl From<ClusterDataEnvelopeHeader> for RpcClusterDataEnvelopeHeader {
+    fn from(value: ClusterDataEnvelopeHeader) -> Self {
+        RpcClusterDataEnvelopeHeader {
+            is_tombstone: (value.is_tombstone & 0x1) == 0x1,
+            timestamp: value.timestamp,
+        }
+    }
+}
+
+impl From<RpcClusterDataEnvelopeHeader> for ClusterDataEnvelopeHeader {
+    fn from(value: RpcClusterDataEnvelopeHeader) -> Self {
+        Self {
+            is_tombstone: if value.is_tombstone { 1 } else { 0 },
+            timestamp: value.timestamp,
+        }
+    }
 }
 
 impl ClusterDataEnvelopeHeader {
@@ -62,6 +115,10 @@ impl ClusterDataEnvelopeHeader {
             .expect("Clock may have gone backwards")
             .as_nanos() as u64
     }
+
+    pub fn is_tombstone(&self) -> bool {
+        (self.is_tombstone & 0x1) == 0x1
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -85,10 +142,6 @@ impl ClusterDataEnvelope {
         }
     }
 
-    pub fn is_tombstone(&self) -> bool {
-        (self.header.is_tombstone & 1) == 1
-    }
-
     pub fn decode(bytes: &[u8]) -> Result<Self, ClusterDataEnvelopeError> {
         let header = ClusterDataEnvelopeHeader::decode(bytes)?;
         let data = &bytes[DATA_ENVELOPE_HEADER_SIZE_BYTES..];
@@ -106,6 +159,10 @@ impl ClusterDataEnvelope {
         vec.extend_from_slice(&self.data);
 
         vec
+    }
+
+    pub fn is_tombstone(&self) -> bool {
+        self.header.is_tombstone()
     }
 }
 

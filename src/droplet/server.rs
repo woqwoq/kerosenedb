@@ -7,10 +7,11 @@ use crate::{
         transport_types::{
             self, ContainsInternalRequest, ContainsInternalResponse, ContainsRequest,
             ContainsResponse, GetInternalRequest, GetInternalResponse, GetRequest, GetResponse,
-            KeysRequest, KeysResponse, LengthRequest, LengthResponse, PingInternalRequest,
-            PingInternalResponse, PingRequest, PingResponse, PutInternalRequest,
-            PutInternalResponse, PutRequest, PutResponse, RemoveRequest, RemoveResponse,
-            RunningAddressRequest, RunningAddressResponse,
+            KeysInternalRequest, KeysInternalResponse, KeysRequest, KeysResponse, LengthRequest,
+            LengthResponse, PingInternalRequest, PingInternalResponse, PingRequest, PingResponse,
+            PutInternalRequest, PutInternalResponse, PutRequest, PutResponse, RemoveRequest,
+            RemoveResponse, RunningAddressRequest, RunningAddressResponse,
+            keys_internal_response::RpcKeyEntry,
         },
     },
     envelope::ClusterDataEnvelope,
@@ -143,6 +144,20 @@ where
 
         Ok(Response::new(ContainsInternalResponse {
             contains: self.db.contains(&inner.key),
+        }))
+    }
+
+    async fn keys_internal(
+        &self,
+        _: Request<KeysInternalRequest>,
+    ) -> Result<Response<KeysInternalResponse>, Status> {
+        Ok(Response::new(KeysInternalResponse {
+            keys: self
+                .keys_internal()
+                .map_err(|e| Status::internal(format!("{e}")))?
+                .into_iter()
+                .map(RpcKeyEntry::from)
+                .collect(),
         }))
     }
 }

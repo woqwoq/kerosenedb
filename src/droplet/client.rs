@@ -8,10 +8,12 @@ use tonic::{
 use crate::{
     droplet::transport_types::{
         ContainsInternalRequest, ContainsRequest, GetInternalRequest, GetRequest,
-        PingInternalRequest, PingRequest, PutInternalRequest, PutRequest, RemoveRequest,
-        RunningAddressRequest, droplet_internal_service_client::DropletInternalServiceClient,
+        KeysInternalRequest, PingInternalRequest, PingRequest, PutInternalRequest, PutRequest,
+        RemoveRequest, RunningAddressRequest,
+        droplet_internal_service_client::DropletInternalServiceClient,
         droplet_service_client::DropletServiceClient,
     },
+    envelope::KeyEntry,
     error::NetworkError,
 };
 
@@ -54,6 +56,10 @@ impl DropletInternalServiceClientWrapper {
         Request::new(ContainsInternalRequest { key: key.to_vec() })
     }
 
+    fn build_keys_internal_request() -> Request<KeysInternalRequest> {
+        Request::new(KeysInternalRequest::default())
+    }
+
     pub async fn get(&self, key: &[u8]) -> Result<Option<Box<[u8]>>, Status> {
         self.inner
             .clone()
@@ -84,6 +90,22 @@ impl DropletInternalServiceClientWrapper {
             .contains_internal(Self::build_contains_internal_request(key))
             .await
             .map(|response| response.into_inner().contains)
+    }
+
+    pub async fn keys(&self) -> Result<Vec<KeyEntry>, Status> {
+        self.inner
+            .clone()
+            .keys_internal(Self::build_keys_internal_request())
+            .await
+            .map(|response| {
+                response
+                    .into_inner()
+                    .keys
+                    .into_iter()
+                    .map(|k| KeyEntry::from_rpc(k).map_err(|e| Status::internal(format!("{e}"))))
+                    .collect()
+            })
+            .and_then(|e| e)
     }
 }
 
@@ -209,6 +231,7 @@ mod internal {
                 droplet_service_server::DropletServiceServer,
             },
         },
+        envelope::ClusterDataEnvelope,
         options::ClusterOptions,
     };
 
@@ -349,6 +372,47 @@ mod internal {
 
         for i in 0..100u32 {
             assert!(client.contains(&i.to_be_bytes()).await.unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn keys() {
+        let (addr, _droplet) = start_droplet(&"[::1]:0".parse().unwrap()).await;
+        let client = DropletInternalServiceClientWrapper::connect_lazy(&addr).unwrap();
+
+        for i in 0..100u32 {
+            assert!(
+                client
+                    .put(
+                        &i.to_be_bytes(),
+                        &ClusterDataEnvelope::new(&i.to_be_bytes()).encode()
+                    )
+                    .await
+                    .is_ok()
+            );
+        }
+
+        let keys = client.keys().await.unwrap();
+        for i in 0..100u32 {
+            assert_eq!(keys.iter().filter(|k| *k.key == i.to_be_bytes()).count(), 1);
+        }
+
+        for i in 0..50u32 {
+            assert!(
+                client
+                    .put(&i.to_be_bytes(), &ClusterDataEnvelope::tombstone().encode())
+                    .await
+                    .is_ok()
+            );
+        }
+        let keys = client.keys().await.unwrap();
+        for i in 0..50u32 {
+            assert_eq!(
+                keys.iter()
+                    .filter(|k| *k.key == i.to_be_bytes() && (k.header.is_tombstone & 0x1) == 0x1)
+                    .count(),
+                1
+            );
         }
     }
 }
