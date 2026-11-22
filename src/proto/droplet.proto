@@ -101,7 +101,7 @@ message ContainsInternalResponse {
 
 message KeysInternalRequest {}
 message KeysInternalResponse {
-  message RpcKeyEntry {
+  message KeyEntry {
     message RpcClusterDataEnvelopeHeader {
       bool is_tombstone = 1;
       uint64 timestamp = 2;
@@ -111,5 +111,5 @@ message KeysInternalResponse {
     RpcClusterDataEnvelopeHeader header = 2;
   }
 
-  repeated RpcKeyEntry keys = 1;
+  repeated KeyEntry keys = 1;
 }

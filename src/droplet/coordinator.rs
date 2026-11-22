@@ -10,8 +10,11 @@ use tonic::{Status, transport::Channel};
 
 use crate::{
     cluster::SHARD_SUBDIR_FORMAT,
-    droplet::client::DropletInternalServiceClientWrapper,
-    envelope::{ClusterDataEnvelope, ClusterDataEnvelopeHeader, KeyEntry},
+    droplet::{
+        client::DropletInternalServiceClientWrapper,
+        transport_types::keys_internal_response::KeyEntry,
+    },
+    envelope::{ClusterDataEnvelope, ClusterDataEnvelopeHeader},
     error::{DropletError, QuorumError},
     options::ClusterOptions,
     ring::HashRing,

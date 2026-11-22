@@ -2,7 +2,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::{
     droplet::transport_types::keys_internal_response::{
-        RpcKeyEntry, rpc_key_entry::RpcClusterDataEnvelopeHeader,
+        KeyEntry, key_entry::RpcClusterDataEnvelopeHeader,
     },
     error::ClusterDataEnvelopeError,
 };
@@ -12,32 +12,11 @@ const DATA_ENVELOPE_TIMESTAMP_SIZE_BYTES: usize = 8;
 
 const DATA_ENVELOPE_HEADER_SIZE_BYTES: usize = 9;
 
-// Drop this in favor of proto-defined types
-pub struct KeyEntry {
-    pub key: Box<[u8]>,
-    pub header: ClusterDataEnvelopeHeader,
-}
-
 impl KeyEntry {
     pub fn new(key: Box<[u8]>, header: ClusterDataEnvelopeHeader) -> Self {
-        Self { key, header }
-    }
-
-    pub fn from_rpc(rpc: RpcKeyEntry) -> Result<Self, ClusterDataEnvelopeError> {
-        Ok(Self {
-            key: rpc.key.into_boxed_slice(),
-            header: ClusterDataEnvelopeHeader::from(
-                rpc.header.ok_or(ClusterDataEnvelopeError::RpcDecodeError)?,
-            ),
-        })
-    }
-}
-
-impl From<KeyEntry> for RpcKeyEntry {
-    fn from(value: KeyEntry) -> Self {
         Self {
-            key: value.key.into_vec(),
-            header: Some(value.header.into()),
+            key: key.into_vec(),
+            header: Some(RpcClusterDataEnvelopeHeader::from(header)),
         }
     }
 }

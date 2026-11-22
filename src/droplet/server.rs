@@ -11,7 +11,6 @@ use crate::{
             LengthResponse, PingInternalRequest, PingInternalResponse, PingRequest, PingResponse,
             PutInternalRequest, PutInternalResponse, PutRequest, PutResponse, RemoveRequest,
             RemoveResponse, RunningAddressRequest, RunningAddressResponse,
-            keys_internal_response::RpcKeyEntry,
         },
     },
     envelope::ClusterDataEnvelope,
@@ -154,10 +153,7 @@ where
         Ok(Response::new(KeysInternalResponse {
             keys: self
                 .keys_internal()
-                .map_err(|e| Status::internal(format!("{e}")))?
-                .into_iter()
-                .map(RpcKeyEntry::from)
-                .collect(),
+                .map_err(|e| Status::internal(format!("{e}")))?,
         }))
     }
 }

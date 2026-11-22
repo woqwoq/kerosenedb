@@ -11,9 +11,8 @@ use crate::{
         KeysInternalRequest, PingInternalRequest, PingRequest, PutInternalRequest, PutRequest,
         RemoveRequest, RunningAddressRequest,
         droplet_internal_service_client::DropletInternalServiceClient,
-        droplet_service_client::DropletServiceClient,
+        droplet_service_client::DropletServiceClient, keys_internal_response::KeyEntry,
     },
-    envelope::KeyEntry,
     error::NetworkError,
 };
 
@@ -97,15 +96,7 @@ impl DropletInternalServiceClientWrapper {
             .clone()
             .keys_internal(Self::build_keys_internal_request())
             .await
-            .map(|response| {
-                response
-                    .into_inner()
-                    .keys
-                    .into_iter()
-                    .map(|k| KeyEntry::from_rpc(k).map_err(|e| Status::internal(format!("{e}"))))
-                    .collect()
-            })
-            .and_then(|e| e)
+            .map(|response| response.into_inner().keys)
     }
 }
 
@@ -409,7 +400,7 @@ mod internal {
         for i in 0..50u32 {
             assert_eq!(
                 keys.iter()
-                    .filter(|k| *k.key == i.to_be_bytes() && (k.header.is_tombstone & 0x1) == 0x1)
+                    .filter(|k| *k.key == i.to_be_bytes() && k.header.unwrap().is_tombstone)
                     .count(),
                 1
             );
