@@ -8,8 +8,8 @@ use tonic::{
 use crate::{
     droplet::transport_types::{
         ContainsInternalRequest, ContainsRequest, GetInternalRequest, GetRequest,
-        KeysInternalRequest, KeysRequest, PingInternalRequest, PingRequest, PutInternalRequest,
-        PutRequest, RemoveRequest, RunningAddressRequest,
+        KeysInternalRequest, KeysRequest, LengthRequest, PingInternalRequest, PingRequest,
+        PutInternalRequest, PutRequest, RemoveRequest, RunningAddressRequest,
         droplet_internal_service_client::DropletInternalServiceClient,
         droplet_service_client::DropletServiceClient, keys_internal_response::KeyEntry,
     },
@@ -147,6 +147,10 @@ impl DropletServiceClientWrapper {
         Request::new(KeysRequest::default())
     }
 
+    fn build_length_request() -> Request<LengthRequest> {
+        Request::new(LengthRequest::default())
+    }
+
     pub async fn get(&self, key: &[u8]) -> Result<Option<Box<[u8]>>, Status> {
         self.inner
             .clone()
@@ -220,6 +224,14 @@ impl DropletServiceClientWrapper {
                     .map(|k| k.into_boxed_slice())
                     .collect()
             })
+    }
+
+    pub async fn length(&self) -> Result<usize, Status> {
+        self.inner
+            .clone()
+            .length(Self::build_length_request())
+            .await
+            .map(|response| response.into_inner().length as usize)
     }
 }
 

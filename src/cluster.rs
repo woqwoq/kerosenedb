@@ -182,6 +182,13 @@ impl LocalCluster {
             .await
             .map_err(|e| ClusterError::DropletError(DropletError::PeerError(e)))
     }
+
+    pub async fn length(&self) -> Result<usize, ClusterError> {
+        self.get_client()?
+            .length()
+            .await
+            .map_err(|e| ClusterError::DropletError(DropletError::PeerError(e)))
+    }
 }
 
 #[cfg(test)]
@@ -668,7 +675,7 @@ mod test {
         }
 
         #[tokio::test]
-        async fn keys() {
+        async fn keys_and_length() {
             let dir = tempfile::tempdir().unwrap();
             let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
             let cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
@@ -677,6 +684,7 @@ mod test {
 
             // Fill the cluster
             put_assert_ok(&cluster, 0, 100).await;
+            assert_eq!(cluster.length().await.unwrap(), 100);
 
             // All of the keys should be present
             let keys = cluster.keys().await.unwrap();
@@ -688,6 +696,7 @@ mod test {
             for i in 0..50u32 {
                 assert!(cluster.remove(&i.to_be_bytes()).await.is_ok());
             }
+            assert_eq!(cluster.length().await.unwrap(), 50);
 
             //  the keys() call shouldn't include the removed keys
             let keys = cluster.keys().await.unwrap();
@@ -716,6 +725,7 @@ mod test {
 
             // The tombstones are the freshest entries across the cluster, so the keys() should be empty
             assert!(cluster.keys().await.unwrap().is_empty());
+            assert_eq!(cluster.length().await.unwrap(), 0);
         }
     }
 }

@@ -55,7 +55,9 @@ message ContainsResponse {
 
 // Length
 message LengthRequest {}
-message LengthResponse {}
+message LengthResponse {
+  uint32 length = 1;
+}
 
 // Keys
 message KeysRequest {}
