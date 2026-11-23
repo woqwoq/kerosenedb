@@ -12,7 +12,9 @@ use crate::{
     cluster::SHARD_SUBDIR_FORMAT,
     droplet::{
         client::DropletInternalServiceClientWrapper,
-        transport_types::keys_internal_response::KeyEntry,
+        transport_types::keys_internal_response::{
+            KeyEntry, key_entry::RpcClusterDataEnvelopeHeader,
+        },
     },
     envelope::{ClusterDataEnvelope, ClusterDataEnvelopeHeader},
     error::{DropletError, QuorumError},
@@ -208,7 +210,6 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         // Somes will contain either a real value or the fact the the entry has been deleted (tombstone), so
         // looking at the timestamp alone is sufficient to find the freshest entry
         if let Some((_, newest)) = somes.iter().max_by_key(|(_, data)| data.header.timestamp) {
-            // TODO: Perform a patch write to nodes that are inconsistent with the freshest data
             let outdated: Vec<SocketAddr> = somes
                 .iter()
                 .filter(|(_, envelope)| newest.header.timestamp > envelope.header.timestamp)
@@ -217,7 +218,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
             dbs_to_patch.extend_from_slice(&outdated); // Shards that returned None and shards that
             // have outdated data
 
-            // Best effor read-repair
+            // Best effort read-repair
             let _ = self
                 .patch_inconsistent_shards(&dbs_to_patch, k, newest)
                 .await;
@@ -236,6 +237,43 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
 
     pub async fn contains_coordinated(&self, k: &[u8]) -> Result<bool, DropletError> {
         Ok(self.get_coordinated(k).await?.is_some())
+    }
+
+    pub async fn keys_coordinated(&self) -> Result<Vec<Box<[u8]>>, DropletError> {
+        if self.ring.is_empty() {
+            return Err(DropletError::EmptyCluster);
+        }
+
+        let mut keys: HashMap<Vec<u8>, RpcClusterDataEnvelopeHeader> = HashMap::new();
+        // TODO: Have a separate branch for a local read using self.db.get() + manual translate into
+        // ClusterDataEnvelopeHeader
+        for client in self.peers.values() {
+            match client.keys().await {
+                Ok(key_entries) => {
+                    for key in key_entries {
+                        match keys.get(&key.key) {
+                            Some(existing) => {
+                                let other_header = key.header()?;
+                                if existing.timestamp < other_header.timestamp {
+                                    keys.insert(key.key.clone(), other_header);
+                                }
+                            }
+                            None => {
+                                keys.insert(key.key.clone(), key.header()?);
+                            }
+                        };
+                    }
+                }
+                Err(s) => return Err(DropletError::PeerError(s)), // We can't return an inconsistent data here or
+                                                                  // recover from this failure, so we treat it fatal
+            }
+        }
+
+        Ok(keys
+            .into_iter()
+            .filter(|(_, header)| !header.is_tombstone)
+            .map(|(k, _)| k.into_boxed_slice())
+            .collect())
     }
 
     async fn patch_inconsistent_shards(

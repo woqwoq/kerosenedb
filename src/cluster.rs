@@ -175,6 +175,13 @@ impl LocalCluster {
             .await
             .map_err(|e| ClusterError::DropletError(DropletError::PeerError(e)))
     }
+
+    pub async fn keys(&self) -> Result<Vec<Box<[u8]>>, ClusterError> {
+        self.get_client()?
+            .keys()
+            .await
+            .map_err(|e| ClusterError::DropletError(DropletError::PeerError(e)))
+    }
 }
 
 #[cfg(test)]
@@ -188,7 +195,7 @@ mod test {
         use crate::{
             cluster::{DropletHandle, LocalCluster, SHARD_SUBDIR_FORMAT},
             droplet::client::DropletInternalServiceClientWrapper,
-            envelope::ClusterDataEnvelope,
+            envelope::{ClusterDataEnvelope, ClusterDataEnvelopeHeader},
             error::{ClusterError, DropletError},
             options::ClusterOptions,
         };
@@ -658,6 +665,57 @@ mod test {
                 ClusterError::DropletError(DropletError::PeerError(_))
             ));
             assert_error_must_contain(err, &["quorum error", "ConnectError"]);
+        }
+
+        #[tokio::test]
+        async fn keys() {
+            let dir = tempfile::tempdir().unwrap();
+            let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
+            let cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
+
+            let clients = build_internal_clients_for_droplets(&cluster).await;
+
+            // Fill the cluster
+            put_assert_ok(&cluster, 0, 100).await;
+
+            // All of the keys should be present
+            let keys = cluster.keys().await.unwrap();
+            for i in 0..100u32 {
+                assert!(keys.contains(&Box::from(i.to_be_bytes())));
+            }
+
+            // Remove first 50 keys
+            for i in 0..50u32 {
+                assert!(cluster.remove(&i.to_be_bytes()).await.is_ok());
+            }
+
+            //  the keys() call shouldn't include the removed keys
+            let keys = cluster.keys().await.unwrap();
+            for i in 0..50u32 {
+                assert!(!keys.contains(&Box::from(i.to_be_bytes())));
+            }
+
+            // Replace remainig 50 values to a tombstone for a single responsible replica
+            for i in 50..100u32 {
+                for client in clients.iter() {
+                    if let Some(v) = client.get(&i.to_be_bytes()).await.unwrap()
+                        && !ClusterDataEnvelopeHeader::decode(&v)
+                            .unwrap()
+                            .is_tombstone()
+                    {
+                        assert!(
+                            client
+                                .put(&i.to_be_bytes(), &ClusterDataEnvelope::tombstone().encode())
+                                .await
+                                .is_ok()
+                        );
+                        break;
+                    }
+                }
+            }
+
+            // The tombstones are the freshest entries across the cluster, so the keys() should be empty
+            assert!(cluster.keys().await.unwrap().is_empty());
         }
     }
 }

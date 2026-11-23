@@ -8,8 +8,8 @@ use tonic::{
 use crate::{
     droplet::transport_types::{
         ContainsInternalRequest, ContainsRequest, GetInternalRequest, GetRequest,
-        KeysInternalRequest, PingInternalRequest, PingRequest, PutInternalRequest, PutRequest,
-        RemoveRequest, RunningAddressRequest,
+        KeysInternalRequest, KeysRequest, PingInternalRequest, PingRequest, PutInternalRequest,
+        PutRequest, RemoveRequest, RunningAddressRequest,
         droplet_internal_service_client::DropletInternalServiceClient,
         droplet_service_client::DropletServiceClient, keys_internal_response::KeyEntry,
     },
@@ -143,6 +143,10 @@ impl DropletServiceClientWrapper {
         Request::new(ContainsRequest { key: key.to_vec() })
     }
 
+    fn build_keys_request() -> Request<KeysRequest> {
+        Request::new(KeysRequest::default())
+    }
+
     pub async fn get(&self, key: &[u8]) -> Result<Option<Box<[u8]>>, Status> {
         self.inner
             .clone()
@@ -201,6 +205,21 @@ impl DropletServiceClientWrapper {
             .contains(Self::build_contains_request(key))
             .await
             .map(|response| response.into_inner().contains)
+    }
+
+    pub async fn keys(&self) -> Result<Vec<Box<[u8]>>, Status> {
+        self.inner
+            .clone()
+            .keys(Self::build_keys_request())
+            .await
+            .map(|response| {
+                response
+                    .into_inner()
+                    .keys
+                    .into_iter()
+                    .map(|k| k.into_boxed_slice())
+                    .collect()
+            })
     }
 }
 

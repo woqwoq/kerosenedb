@@ -91,7 +91,12 @@ where
     }
 
     async fn keys(&self, _: Request<KeysRequest>) -> Result<Response<KeysResponse>, Status> {
-        todo!()
+        match self.keys_coordinated().await {
+            Ok(keys) => Ok(Response::new(KeysResponse {
+                keys: keys.into_iter().map(|k| k.into_vec()).collect(),
+            })),
+            Err(e) => Err(Status::internal(format!("{e}"))),
+        }
     }
 }
 

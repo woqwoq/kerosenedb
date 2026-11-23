@@ -19,6 +19,10 @@ impl KeyEntry {
             header: Some(RpcClusterDataEnvelopeHeader::from(header)),
         }
     }
+
+    pub fn header(&self) -> Result<RpcClusterDataEnvelopeHeader, ClusterDataEnvelopeError> {
+        self.header.ok_or(ClusterDataEnvelopeError::RpcDecodeError)
+    }
 }
 
 #[derive(Debug, PartialEq)]

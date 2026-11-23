@@ -61,6 +61,6 @@ pub enum ClusterDataEnvelopeError {
     Conversion(#[from] TryFromSliceError),
     #[error("unsufficient size of the data evenlope")]
     UndersizedEnvelopeHeader,
-    #[error("unexpected error while decoding an RPC Key payload")]
+    #[error("unexpected error while decoding an RPC envelope header payload")]
     RpcDecodeError,
 }
