@@ -613,6 +613,57 @@ mod test {
         }
 
         #[tokio::test]
+        async fn get_quorum_fail() {
+            let dir = tempfile::tempdir().unwrap();
+            let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
+            let mut cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
+
+            // n replicas should now contain the entry
+            assert!(
+                cluster
+                    .put(&1u32.to_be_bytes(), &1u32.to_be_bytes())
+                    .await
+                    .is_ok()
+            );
+
+            // Find those replicas
+            let mut relevant_droplets: Vec<DropletHandle> = Vec::new();
+            for addr in cluster
+                .get_client()
+                .unwrap()
+                .running_addresses() // Can directly read running
+                // addresses from client/droplet hashmap, but use API because customers will too
+                .await
+                .unwrap()
+            {
+                if DropletInternalServiceClientWrapper::connect_lazy(&addr)
+                    .unwrap()
+                    .contains(&1u32.to_be_bytes())
+                    .await
+                    .unwrap()
+                {
+                    relevant_droplets.push(cluster.handles.remove(&addr).unwrap());
+                    cluster.clients.remove(&addr).unwrap();
+                }
+            }
+
+            // Kill 2/3 replicas containing the entry
+            relevant_droplets.remove(0).abort().await;
+            relevant_droplets.remove(0).abort().await;
+
+            // Try to read the entry while 2/3 nodes are dead, the quorum should fail
+            let Err(err) = cluster.get(&1u32.to_be_bytes()).await else {
+                panic!("expected error!");
+            };
+
+            assert!(matches!(
+                err,
+                ClusterError::DropletError(DropletError::PeerError(_))
+            ));
+            assert_error_must_contain(err, &["quorum error"]);
+        }
+
+        #[tokio::test]
         async fn put_when_node_missing() {
             let dir = tempfile::tempdir().unwrap();
             let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();

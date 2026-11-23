@@ -25,7 +25,7 @@ impl KeyEntry {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ClusterDataEnvelopeHeader {
     pub is_tombstone: u8, // 0 - false, 1 - true
     pub timestamp: u64,
@@ -153,6 +153,7 @@ impl ClusterDataEnvelope {
 mod test {
     mod header {
         use crate::{
+            droplet::transport_types::keys_internal_response::key_entry::RpcClusterDataEnvelopeHeader,
             envelope::{ClusterDataEnvelopeHeader, DATA_ENVELOPE_HEADER_SIZE_BYTES},
             error::ClusterDataEnvelopeError,
         };
@@ -217,6 +218,32 @@ mod test {
             assert!(
                 ClusterDataEnvelopeHeader::get_timestamp()
                     <= ClusterDataEnvelopeHeader::get_timestamp()
+            );
+        }
+
+        #[test]
+        fn to_rpc() {
+            let h = ClusterDataEnvelopeHeader::new(0);
+            assert_eq!(
+                RpcClusterDataEnvelopeHeader::from(h.clone()),
+                RpcClusterDataEnvelopeHeader {
+                    is_tombstone: false,
+                    timestamp: h.timestamp
+                }
+            );
+            let h = ClusterDataEnvelopeHeader::new(1);
+            assert_eq!(
+                RpcClusterDataEnvelopeHeader::from(h.clone()),
+                RpcClusterDataEnvelopeHeader {
+                    is_tombstone: true,
+                    timestamp: h.timestamp
+                }
+            );
+
+            // Round trip
+            assert_eq!(
+                ClusterDataEnvelopeHeader::from(RpcClusterDataEnvelopeHeader::from(h.clone())),
+                h
             );
         }
     }

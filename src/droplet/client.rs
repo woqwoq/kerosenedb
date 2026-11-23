@@ -436,5 +436,19 @@ mod internal {
                 1
             );
         }
+
+        // Invoke an error by writing a non-envelope data and reading keys()
+        assert!(
+            client
+                .put(&1u32.to_be_bytes(), &1u32.to_be_bytes())
+                .await
+                .is_ok()
+        );
+
+        let Err(err) = client.keys().await else {
+            panic!("error expected!")
+        };
+
+        assert!(format!("{err}").contains("unsufficient size of the data evenlope"));
     }
 }
