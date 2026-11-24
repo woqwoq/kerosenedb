@@ -89,7 +89,7 @@ where
     async fn length(&self, _: Request<LengthRequest>) -> Result<Response<LengthResponse>, Status> {
         match self.keys_coordinated().await {
             Ok(keys) => Ok(Response::new(LengthResponse {
-                length: keys.len() as u32,
+                length: keys.len() as u64,
             })),
             Err(e) => Err(Status::internal(format!("{e}"))),
         }

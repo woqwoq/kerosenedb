@@ -3,17 +3,24 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use bitcask::KeyValueDatabase;
-use tonic::{Status, transport::Channel};
+use tokio::time;
+use tonic::{
+    Status,
+    transport::{Channel, Server},
+};
 
 use crate::{
-    cluster::SHARD_SUBDIR_FORMAT,
+    cluster::{DropletHandle, SHARD_SUBDIR_FORMAT},
     droplet::{
         client::DropletInternalServiceClientWrapper,
-        transport_types::keys_internal_response::{
-            KeyEntry, key_entry::RpcClusterDataEnvelopeHeader,
+        transport_types::{
+            droplet_internal_service_server::DropletInternalServiceServer,
+            droplet_service_server::DropletServiceServer,
+            keys_internal_response::{KeyEntry, key_entry::RpcClusterDataEnvelopeHeader},
         },
     },
     envelope::{ClusterDataEnvelope, ClusterDataEnvelopeHeader},
@@ -84,6 +91,63 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
             peers,
             running_address: *running_address,
         })
+    }
+
+    pub fn run(self) -> DropletHandle
+    where
+        DB: KeyValueDatabase + Send + Sync + 'static,
+        DB::Options: Send + Sync + 'static,
+    {
+        let addr = self.running_address;
+        let (shutdown_tx, rx) = tokio::sync::watch::channel::<()>(());
+
+        let shutdown_rx = rx.clone();
+        let s1 = self.clone();
+        let s2 = self.clone();
+        let task = tokio::spawn(async move {
+            let droplet_server = async move {
+                Server::builder()
+                    .add_service(DropletServiceServer::new(s1))
+                    .add_service(DropletInternalServiceServer::new(s2))
+                    .serve_with_shutdown(addr, async { drop(shutdown_rx.clone().changed().await) })
+                    .await
+                    .unwrap();
+            };
+
+            let heartbeat = async move {
+                let mut hearbeat_rx = rx;
+
+                loop {
+                    for (addr, client) in self.peers.iter() {
+                        if addr != &self.running_address {
+                            println!(
+                                "[PING]{}|{} -> {addr}:{}",
+                                SystemTime::now()
+                                    .duration_since(UNIX_EPOCH)
+                                    .expect("Clock may have gone backwards")
+                                    .as_millis(),
+                                self.running_address,
+                                if client.ping().await.is_ok() {
+                                    "OK"
+                                } else {
+                                    "ERR"
+                                }
+                            );
+                        }
+                    }
+                    if tokio::time::timeout(time::Duration::from_secs(5), hearbeat_rx.changed())
+                        .await
+                        .is_ok()
+                    {
+                        break;
+                    }
+                }
+            };
+
+            let _ = tokio::join!(droplet_server, heartbeat);
+        });
+
+        DropletHandle::new(task, shutdown_tx)
     }
 
     fn get_shards_for_key(&self, k: &[u8]) -> Result<Vec<SocketAddr>, DropletError> {
