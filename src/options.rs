@@ -1,8 +1,69 @@
+use std::time::Duration;
+
 use bitcask::KeyValueDatabase;
 
 pub const DEFAULT_SHARDING_FACTOR: usize = 5;
 pub const DEFAULT_REPLICATION_FACTOR: usize = 3;
 pub const DEFAULT_VNODES_PER_SHARD: usize = 3;
+
+pub struct ClusterOptions<DB: KeyValueDatabase> {
+    pub sharding_factor: usize,
+    pub vnodes_per_shard: usize,
+    pub quorum: ClusterQuorum,
+    pub heartbeat: ClusterHeartbeat,
+    pub node_options: DB::Options,
+}
+
+impl<DB: KeyValueDatabase> Default for ClusterOptions<DB> {
+    fn default() -> Self {
+        Self {
+            sharding_factor: DEFAULT_SHARDING_FACTOR,
+            vnodes_per_shard: DEFAULT_VNODES_PER_SHARD,
+            quorum: ClusterQuorum::default(),
+            heartbeat: ClusterHeartbeat::default(),
+            node_options: DB::Options::default(),
+        }
+    }
+}
+
+impl<DB: KeyValueDatabase> Clone for ClusterOptions<DB> {
+    fn clone(&self) -> Self {
+        Self {
+            sharding_factor: self.sharding_factor,
+            vnodes_per_shard: self.vnodes_per_shard,
+            quorum: self.quorum.clone(),
+            heartbeat: self.heartbeat.clone(),
+            node_options: self.node_options.clone(),
+        }
+    }
+}
+
+impl<DB: KeyValueDatabase> ClusterOptions<DB> {
+    pub fn sharding_factor(mut self, new: usize) -> Self {
+        self.sharding_factor = new;
+        self
+    }
+
+    pub fn vnodes_per_shard(mut self, new: usize) -> Self {
+        self.vnodes_per_shard = new;
+        self
+    }
+
+    pub fn quorum(mut self, new: ClusterQuorum) -> Self {
+        self.quorum = new;
+        self
+    }
+
+    pub fn heartbeat(mut self, new: ClusterHeartbeat) -> Self {
+        self.heartbeat = new;
+        self
+    }
+
+    pub fn node_options(mut self, new: DB::Options) -> Self {
+        self.node_options = new;
+        self
+    }
+}
 
 #[derive(Clone)]
 pub struct ClusterQuorum {
@@ -38,53 +99,51 @@ impl ClusterQuorum {
     }
 }
 
-pub struct ClusterOptions<DB: KeyValueDatabase> {
-    pub sharding_factor: usize,
-    pub vnodes_per_shard: usize,
-    pub cluster_quorum: ClusterQuorum,
-    pub node_options: DB::Options,
+#[derive(Clone, Default)]
+pub enum HeartbeatFrequency {
+    #[default]
+    Never,
+    EveryDuration(Duration),
+    RandomMillis {
+        start: usize,
+        end: usize,
+    },
 }
 
-impl<DB: KeyValueDatabase> Default for ClusterOptions<DB> {
-    fn default() -> Self {
-        Self {
-            sharding_factor: DEFAULT_SHARDING_FACTOR,
-            cluster_quorum: ClusterQuorum::default(),
-            vnodes_per_shard: DEFAULT_VNODES_PER_SHARD,
-            node_options: DB::Options::default(),
+impl From<HeartbeatFrequency> for Duration {
+    fn from(value: HeartbeatFrequency) -> Self {
+        match value {
+            HeartbeatFrequency::Never => Duration::MAX,
+            HeartbeatFrequency::EveryDuration(d) => d,
+            HeartbeatFrequency::RandomMillis { start, end } => {
+                Duration::from_millis(rand::random_range(start..end) as u64)
+            }
         }
     }
 }
 
-impl<DB: KeyValueDatabase> Clone for ClusterOptions<DB> {
-    fn clone(&self) -> Self {
-        Self {
-            sharding_factor: self.sharding_factor,
-            vnodes_per_shard: self.vnodes_per_shard,
-            cluster_quorum: self.cluster_quorum.clone(),
-            node_options: self.node_options.clone(),
-        }
-    }
+#[derive(Clone, Default)]
+pub enum HeartbeatFailAction {
+    #[default]
+    Ignore,
+    Failfast,
+    Suspect,
 }
 
-impl<DB: KeyValueDatabase> ClusterOptions<DB> {
-    pub fn sharding_factor(mut self, new: usize) -> Self {
-        self.sharding_factor = new;
+#[derive(Clone, Default)]
+pub struct ClusterHeartbeat {
+    pub frequency: HeartbeatFrequency,
+    pub fail_action: HeartbeatFailAction,
+}
+
+impl ClusterHeartbeat {
+    pub fn frequency(mut self, new: HeartbeatFrequency) -> Self {
+        self.frequency = new;
         self
     }
 
-    pub fn cluster_quorum(mut self, new: ClusterQuorum) -> Self {
-        self.cluster_quorum = new;
-        self
-    }
-
-    pub fn vnodes_per_shard(mut self, new: usize) -> Self {
-        self.vnodes_per_shard = new;
-        self
-    }
-
-    pub fn node_options(mut self, new: DB::Options) -> Self {
-        self.node_options = new;
+    pub fn fail_action(mut self, new: HeartbeatFailAction) -> Self {
+        self.fail_action = new;
         self
     }
 }

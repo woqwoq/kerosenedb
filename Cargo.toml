@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 bitcask = { git = "https://github.com/woqwoq/bitcask", branch = "master" }
 prost = "0.14.5"
+rand = "0.10.4"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["full"] }
 tonic = "0.14.9"
