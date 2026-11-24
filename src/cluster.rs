@@ -5,18 +5,11 @@ use std::{
 };
 
 use bitcask::db::KeyValueDatabase;
-use tokio::{sync::oneshot::Sender, task::JoinHandle};
-use tonic::transport::{Channel, Server};
+use tokio::{sync::watch::Sender, task::JoinHandle};
+use tonic::transport::Channel;
 
 use crate::{
-    droplet::{
-        client::DropletServiceClientWrapper,
-        coordinator::Droplet,
-        transport_types::{
-            droplet_internal_service_server::DropletInternalServiceServer,
-            droplet_service_server::DropletServiceServer,
-        },
-    },
+    droplet::{client::DropletServiceClientWrapper, coordinator::Droplet},
     error::{ClusterError, DropletError, NetworkError},
     options::ClusterOptions,
 };
@@ -74,36 +67,23 @@ impl LocalCluster {
         let mut handles = HashMap::with_capacity(options.sharding_factor);
         let mut clients = HashMap::with_capacity(options.sharding_factor);
 
-        let available_addresses = Self::get_available_addresses(options.sharding_factor)?;
+        let peer_addresses = Self::get_available_addresses(options.sharding_factor)?;
 
         for i in 0..options.sharding_factor {
             let mut path = root_base.clone();
             path.push(format!("{SHARD_SUBDIR_FORMAT}{i}"));
 
-            let addr = *available_addresses
+            let addr = *peer_addresses
                 .get(i)
                 .ok_or(NetworkError::AddressOutOfBounds)?;
-            let peers = available_addresses.clone();
-            let options_c = options.clone();
-            let dir_c = dir.to_path_buf();
+            let droplet_server = Droplet::new(i, dir, options.clone(), &addr, &peer_addresses)?;
 
-            let droplet_server = Droplet::new(i, &dir_c, options_c, &addr, &peers)?;
-
-            let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
-            let task = tokio::spawn(async move {
-                Server::builder()
-                    .add_service(DropletServiceServer::new(droplet_server.clone()))
-                    .add_service(DropletInternalServiceServer::new(droplet_server))
-                    .serve_with_shutdown(addr, async { drop(shutdown_rx.await) })
-                    .await
-                    .unwrap();
-            });
-            handles.insert(addr, DropletHandle::new(task, shutdown_tx));
+            handles.insert(addr, droplet_server.run());
 
             clients.insert(
                 addr,
                 DropletServiceClientWrapper::connect_lazy(
-                    available_addresses
+                    peer_addresses
                         .get(i)
                         .ok_or(NetworkError::AddressOutOfBounds)?,
                 )?,
@@ -244,6 +224,33 @@ mod test {
                     Box::from(i.to_be_bytes())
                 );
             }
+        }
+
+        async fn detach_replica_droplets(
+            cluster: &mut LocalCluster,
+            key: &[u8],
+        ) -> Vec<DropletHandle> {
+            let mut relevant_droplets = Vec::new();
+            for addr in cluster
+                .get_client()
+                .unwrap()
+                .running_addresses() // Can directly read running
+                // addresses from client/droplet hashmap, but use API because customers will too
+                .await
+                .unwrap()
+            {
+                if DropletInternalServiceClientWrapper::connect_lazy(&addr)
+                    .unwrap()
+                    .contains(key)
+                    .await
+                    .unwrap()
+                {
+                    relevant_droplets.push(cluster.handles.remove(&addr).unwrap());
+                    cluster.clients.remove(&addr).unwrap();
+                }
+            }
+
+            relevant_droplets
         }
 
         #[tokio::test]
@@ -626,26 +633,9 @@ mod test {
                     .is_ok()
             );
 
-            // Find those replicas
-            let mut relevant_droplets: Vec<DropletHandle> = Vec::new();
-            for addr in cluster
-                .get_client()
-                .unwrap()
-                .running_addresses() // Can directly read running
-                // addresses from client/droplet hashmap, but use API because customers will too
-                .await
-                .unwrap()
-            {
-                if DropletInternalServiceClientWrapper::connect_lazy(&addr)
-                    .unwrap()
-                    .contains(&1u32.to_be_bytes())
-                    .await
-                    .unwrap()
-                {
-                    relevant_droplets.push(cluster.handles.remove(&addr).unwrap());
-                    cluster.clients.remove(&addr).unwrap();
-                }
-            }
+            // Find and detach replica handles/clients for this key
+            let mut relevant_droplets =
+                detach_replica_droplets(&mut cluster, &1u32.to_be_bytes()).await;
 
             // Kill 2/3 replicas containing the entry
             relevant_droplets.remove(0).abort().await;
@@ -677,26 +667,9 @@ mod test {
                     .is_ok()
             );
 
-            // Find those replicas
-            let mut relevant_droplets: Vec<DropletHandle> = Vec::new();
-            for addr in cluster
-                .get_client()
-                .unwrap()
-                .running_addresses() // Can directly read running
-                // addresses from client/droplet hashmap, but use API because customers will too
-                .await
-                .unwrap()
-            {
-                if DropletInternalServiceClientWrapper::connect_lazy(&addr)
-                    .unwrap()
-                    .contains(&1u32.to_be_bytes())
-                    .await
-                    .unwrap()
-                {
-                    relevant_droplets.push(cluster.handles.remove(&addr).unwrap());
-                    cluster.clients.remove(&addr).unwrap();
-                }
-            }
+            // Find and detach replica handles/clients for this key
+            let mut relevant_droplets =
+                detach_replica_droplets(&mut cluster, &1u32.to_be_bytes()).await;
 
             // Kill first replica containing the entry
             relevant_droplets.remove(0).abort().await;
