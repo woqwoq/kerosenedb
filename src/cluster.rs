@@ -25,16 +25,35 @@ pub struct LocalCluster<C = Channel> {
 
 pub struct DropletHandle {
     task: JoinHandle<()>,
-    shutdown_tx: Sender<()>,
+    shutdown_handle: DropletShutdownHandle,
+}
+
+pub struct DropletShutdownHandle {
+    inner: Sender<()>,
+}
+
+impl DropletShutdownHandle {
+    pub fn new(tx: Sender<()>) -> Self {
+        Self { inner: tx }
+    }
+}
+
+impl Drop for DropletShutdownHandle {
+    fn drop(&mut self) {
+        let _ = self.inner.send(());
+    }
 }
 
 impl DropletHandle {
-    pub fn new(task: JoinHandle<()>, shutdown_tx: Sender<()>) -> Self {
-        Self { task, shutdown_tx }
+    pub fn new(task: JoinHandle<()>, tx: Sender<()>) -> Self {
+        Self {
+            task,
+            shutdown_handle: DropletShutdownHandle::new(tx),
+        }
     }
 
-    pub async fn abort(self) {
-        drop(self.shutdown_tx);
+    pub async fn shutdown(self) {
+        drop(self.shutdown_handle);
         let _ = self.task.await;
     }
 }
@@ -283,7 +302,7 @@ mod test {
 
             let first = *cluster.handles.keys().next().unwrap();
             let handle = cluster.handles.remove(&first).unwrap();
-            handle.abort().await;
+            handle.shutdown().await;
 
             assert!(cluster.clients.get(&first).unwrap().ping().await.is_err());
         }
@@ -300,7 +319,7 @@ mod test {
             // Kill a node
             let first = *cluster.handles.keys().next().unwrap();
             let handle = cluster.handles.remove(&first).unwrap();
-            handle.abort().await;
+            handle.shutdown().await;
 
             // Make sure a client is stil live
             assert_eq!(cluster.clients.len(), options.sharding_factor);
@@ -380,7 +399,7 @@ mod test {
 
                 assert_eq!(
                     res.iter().filter(|res| res.is_some()).count(),
-                    options.cluster_quorum.n_replicas
+                    options.quorum.n_replicas
                 );
             }
         }
@@ -503,7 +522,7 @@ mod test {
                         p += 1;
                     }
                 }
-                assert_eq!(p, options.cluster_quorum.n_replicas);
+                assert_eq!(p, options.quorum.n_replicas);
             }
 
             // Remaining 50 should be present
@@ -638,8 +657,8 @@ mod test {
                 detach_replica_droplets(&mut cluster, &1u32.to_be_bytes()).await;
 
             // Kill 2/3 replicas containing the entry
-            relevant_droplets.remove(0).abort().await;
-            relevant_droplets.remove(0).abort().await;
+            relevant_droplets.remove(0).shutdown().await;
+            relevant_droplets.remove(0).shutdown().await;
 
             // Try to read the entry while 2/3 nodes are dead, the quorum should fail
             let Err(err) = cluster.get(&1u32.to_be_bytes()).await else {
@@ -672,7 +691,7 @@ mod test {
                 detach_replica_droplets(&mut cluster, &1u32.to_be_bytes()).await;
 
             // Kill first replica containing the entry
-            relevant_droplets.remove(0).abort().await;
+            relevant_droplets.remove(0).shutdown().await;
 
             // Perform another write of the same key. The node we have just killed should not
             // respond, but the write should still go through
@@ -684,7 +703,7 @@ mod test {
             );
 
             // Kill second replica containing the entry (Break Quorum)
-            relevant_droplets.remove(0).abort().await;
+            relevant_droplets.remove(0).shutdown().await;
 
             // We expect a quorum failure
             let Err(err) = cluster.put(&1u32.to_be_bytes(), &1u32.to_be_bytes()).await else {
