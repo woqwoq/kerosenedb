@@ -3,11 +3,11 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use bitcask::KeyValueDatabase;
-use tokio::time;
+use tokio::sync::watch::{Receiver, Sender};
 use tonic::{
     Status,
     transport::{Channel, Server},
@@ -25,7 +25,7 @@ use crate::{
     },
     envelope::{ClusterDataEnvelope, ClusterDataEnvelopeHeader},
     error::{DropletError, QuorumError},
-    options::ClusterOptions,
+    options::{ClusterOptions, HeartbeatFailAction},
     ring::HashRing,
 };
 
@@ -37,7 +37,7 @@ pub struct Droplet<DB: KeyValueDatabase, C = Channel> {
     pub(super) db: Arc<DB>,
     ring: HashRing<SocketAddr>,
     pub(super) peers: HashMap<SocketAddr, DropletInternalServiceClientWrapper<C>>,
-    pub(super) running_address: SocketAddr,
+    pub running_address: SocketAddr,
 }
 
 impl<DB: KeyValueDatabase> Clone for Droplet<DB> {
@@ -63,6 +63,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         running_address: &SocketAddr,
         startup_peers: &[SocketAddr],
     ) -> Result<Self, DropletError> {
+        options.validate()?;
         let mut dir = dir.to_path_buf();
         dir.push(format!("{SHARD_SUBDIR_FORMAT}{id}"));
         let db =
@@ -93,66 +94,81 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         })
     }
 
+    async fn server_loop_task(droplet: Droplet<DB>, addr: &SocketAddr, mut rx: Receiver<()>)
+    where
+        DB: KeyValueDatabase + Send + Sync + 'static,
+        DB::Options: Send + Sync + 'static,
+    {
+        Server::builder()
+            .add_service(DropletServiceServer::new(droplet.clone()))
+            .add_service(DropletInternalServiceServer::new(droplet.clone()))
+            .serve_with_shutdown(*addr, async { drop(rx.changed().await) })
+            .await
+            .unwrap();
+    }
+
+    async fn heartbeat_task(&self, mut rx: Receiver<()>, tx: Sender<()>) {
+        loop {
+            if tokio::time::timeout(
+                Duration::from(self.options.heartbeat.frequency.clone()),
+                rx.changed(),
+            )
+            .await
+            .is_ok()
+            {
+                break;
+            }
+
+            for (addr, client) in self.peers.iter() {
+                if addr != &self.running_address {
+                    let ping_response = client.ping().await.is_ok();
+                    println!(
+                        "[PING]{}|{} -> {addr}:{}",
+                        SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .expect("Clock may have gone backwards")
+                            .as_millis(),
+                        self.running_address,
+                        if ping_response { "OK" } else { "ERR" }
+                    );
+
+                    if !ping_response
+                        && matches!(
+                            self.options.heartbeat.fail_action,
+                            HeartbeatFailAction::Failfast
+                        )
+                    {
+                        tx.send(()).unwrap();
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     pub fn run(self) -> DropletHandle
     where
         DB: KeyValueDatabase + Send + Sync + 'static,
         DB::Options: Send + Sync + 'static,
     {
         let addr = self.running_address;
-        let (shutdown_tx, rx) = tokio::sync::watch::channel::<()>(());
 
-        let shutdown_rx = rx.clone();
-        let s1 = self.clone();
-        let s2 = self.clone();
+        let (shutdown_tx1, shutdown_rx1) = tokio::sync::watch::channel::<()>(());
+        let shutdown_tx2 = shutdown_tx1.clone();
+        let shutdown_rx2 = shutdown_rx1.clone();
+
         let task = tokio::spawn(async move {
-            let droplet_server = async move {
-                Server::builder()
-                    .add_service(DropletServiceServer::new(s1))
-                    .add_service(DropletInternalServiceServer::new(s2))
-                    .serve_with_shutdown(addr, async { drop(shutdown_rx.clone().changed().await) })
-                    .await
-                    .unwrap();
-            };
-
-            let heartbeat = async move {
-                let mut hearbeat_rx = rx;
-
-                loop {
-                    for (addr, client) in self.peers.iter() {
-                        if addr != &self.running_address {
-                            println!(
-                                "[PING]{}|{} -> {addr}:{}",
-                                SystemTime::now()
-                                    .duration_since(UNIX_EPOCH)
-                                    .expect("Clock may have gone backwards")
-                                    .as_millis(),
-                                self.running_address,
-                                if client.ping().await.is_ok() {
-                                    "OK"
-                                } else {
-                                    "ERR"
-                                }
-                            );
-                        }
-                    }
-                    if tokio::time::timeout(time::Duration::from_secs(5), hearbeat_rx.changed())
-                        .await
-                        .is_ok()
-                    {
-                        break;
-                    }
-                }
-            };
-
+            let droplet_server = Self::server_loop_task(self.clone(), &addr, shutdown_rx1);
+            let heartbeat = self.heartbeat_task(shutdown_rx2, shutdown_tx2);
             let _ = tokio::join!(droplet_server, heartbeat);
         });
 
-        DropletHandle::new(task, shutdown_tx)
+        DropletHandle::new(task, shutdown_tx1)
     }
 
     fn get_shards_for_key(&self, k: &[u8]) -> Result<Vec<SocketAddr>, DropletError> {
         self.ring
-            .get_node_replicated(&k, self.options.cluster_quorum.n_replicas)
+            .get_node_replicated(&k, self.options.quorum.n_replicas)
             .ok_or(DropletError::EmptyCluster)
     }
 
@@ -198,7 +214,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         }
 
         // Tolerate failures as long as quorum is satisfied
-        if acks < self.options.cluster_quorum.w_quorum {
+        if acks < self.options.quorum.w_quorum {
             return Err(DropletError::QuorumError(
                 QuorumError::WriteQuorumUnsatisfied(failures),
             ));
@@ -248,7 +264,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         }
 
         // Tolerate failures as long as quorum is satisfied
-        if retrieved.len() < self.options.cluster_quorum.r_quorum {
+        if retrieved.len() < self.options.quorum.r_quorum {
             return Err(DropletError::QuorumError(
                 QuorumError::ReadQuorumUnsatisfied(failures),
             ));
