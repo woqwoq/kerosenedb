@@ -33,6 +33,8 @@ pub enum DropletError {
     // Wrapped Errors
     #[error("unexpected error while decoding/encoding the envelope: {0}")]
     ClusterDataEnvelopeError(#[from] ClusterDataEnvelopeError),
+    #[error("invalid cluster options: {0}")]
+    InvalidOptionError(#[from] InvalidOptionError),
 }
 
 #[derive(Error, Debug)]
@@ -63,4 +65,16 @@ pub enum ClusterDataEnvelopeError {
     UndersizedEnvelopeHeader,
     #[error("unexpected error while decoding an RPC envelope header payload")]
     RpcDecodeError,
+}
+
+#[derive(Error, Debug)]
+pub enum InvalidOptionError {
+    #[error("field {0} can't be set to zero.")]
+    NonZeroField(String),
+    #[error("field {0} can't be empty.")]
+    NonEmptyField(String),
+    #[error("field {0} has to be greater than {1}.")]
+    GreaterThanField(String, String),
+    #[error("field {0} has to be less than {1}.")]
+    LessThanField(String, String),
 }

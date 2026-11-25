@@ -1,15 +1,27 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 use bitcask::BitcaskInstance;
-use kerosenedb::{cluster::LocalCluster, options::ClusterOptions};
+use kerosenedb::{
+    cluster::LocalCluster,
+    options::{
+        ClusterHeartbeat, ClusterOptions, ClusterQuorum, HeartbeatFailAction, HeartbeatFrequency,
+    },
+};
 use tokio::time;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = PathBuf::from("cluster");
-    let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
-    let cluster = LocalCluster::start(&dir, options.clone()).unwrap();
+    let options: ClusterOptions<BitcaskInstance> =
+        ClusterOptions::default().sharding_factor(2).heartbeat(
+            ClusterHeartbeat::default()
+                .frequency(HeartbeatFrequency::EveryDuration(Duration::from_secs(5)))
+                .fail_action(HeartbeatFailAction::Failfast),
+        );
 
-    time::sleep(time::Duration::from_secs(15)).await;
+    let _cluster = LocalCluster::start(&dir, options.clone()).unwrap();
+
+    time::sleep(time::Duration::from_secs(6)).await;
+
     Ok(())
 }

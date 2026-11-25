@@ -2,6 +2,8 @@ use std::time::Duration;
 
 use bitcask::KeyValueDatabase;
 
+use crate::error::InvalidOptionError;
+
 pub const DEFAULT_SHARDING_FACTOR: usize = 5;
 pub const DEFAULT_REPLICATION_FACTOR: usize = 3;
 pub const DEFAULT_VNODES_PER_SHARD: usize = 3;
@@ -39,6 +41,26 @@ impl<DB: KeyValueDatabase> Clone for ClusterOptions<DB> {
 }
 
 impl<DB: KeyValueDatabase> ClusterOptions<DB> {
+    // TODO: Node parameter validation is handled by the engine
+    pub fn validate(&self) -> Result<(), InvalidOptionError> {
+        if self.sharding_factor == 0 {
+            return Err(InvalidOptionError::NonZeroField(String::from(
+                "sharding_factor",
+            )));
+        }
+
+        if self.vnodes_per_shard == 0 {
+            return Err(InvalidOptionError::NonZeroField(String::from(
+                "vnodes_per_shard",
+            )));
+        }
+
+        self.quorum.validate()?;
+        self.heartbeat.validate()?;
+
+        Ok(())
+    }
+
     pub fn sharding_factor(mut self, new: usize) -> Self {
         self.sharding_factor = new;
         self
@@ -83,6 +105,27 @@ impl Default for ClusterQuorum {
 }
 
 impl ClusterQuorum {
+    pub fn validate(&self) -> Result<(), InvalidOptionError> {
+        if self.n_replicas == 0 {
+            return Err(InvalidOptionError::NonZeroField(String::from("n_replias")));
+        }
+
+        if self.r_quorum == 0 {
+            return Err(InvalidOptionError::NonZeroField(String::from("r_quorum")));
+        }
+
+        if self.w_quorum == 0 {
+            return Err(InvalidOptionError::NonZeroField(String::from("w_quorum")));
+        }
+
+        if self.r_quorum + self.w_quorum <= self.n_replicas {
+            return Err(InvalidOptionError::GreaterThanField(
+                String::from("r_quorum and w_quorum"),
+                String::from("n_replias"),
+            ));
+        }
+        Ok(())
+    }
     pub fn n_replicas(mut self, new: usize) -> Self {
         self.n_replicas = new;
         self
@@ -137,6 +180,18 @@ pub struct ClusterHeartbeat {
 }
 
 impl ClusterHeartbeat {
+    pub fn validate(&self) -> Result<(), InvalidOptionError> {
+        if let HeartbeatFrequency::RandomMillis { start, end } = self.frequency
+            && start > end
+        {
+            return Err(InvalidOptionError::GreaterThanField(
+                String::from("end"),
+                String::from("start"),
+            ));
+        }
+
+        Ok(())
+    }
     pub fn frequency(mut self, new: HeartbeatFrequency) -> Self {
         self.frequency = new;
         self
