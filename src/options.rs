@@ -107,7 +107,7 @@ impl Default for ClusterQuorum {
 impl ClusterQuorum {
     pub fn validate(&self) -> Result<(), InvalidOptionError> {
         if self.n_replicas == 0 {
-            return Err(InvalidOptionError::NonZeroField(String::from("n_replias")));
+            return Err(InvalidOptionError::NonZeroField(String::from("n_replicas")));
         }
 
         if self.r_quorum == 0 {
@@ -118,6 +118,7 @@ impl ClusterQuorum {
             return Err(InvalidOptionError::NonZeroField(String::from("w_quorum")));
         }
 
+        // Read/Write Overlam Invariant: R + W > N
         if self.r_quorum + self.w_quorum <= self.n_replicas {
             return Err(InvalidOptionError::GreaterThanField(
                 String::from("r_quorum and w_quorum"),
@@ -182,7 +183,7 @@ pub struct ClusterHeartbeat {
 impl ClusterHeartbeat {
     pub fn validate(&self) -> Result<(), InvalidOptionError> {
         if let HeartbeatFrequency::RandomMillis { start, end } = self.frequency
-            && start > end
+            && start >= end
         {
             return Err(InvalidOptionError::GreaterThanField(
                 String::from("end"),

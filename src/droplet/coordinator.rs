@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, RwLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -36,7 +36,7 @@ pub struct Droplet<DB: KeyValueDatabase, C = Channel> {
 
     pub(super) db: Arc<DB>,
     ring: HashRing<SocketAddr>,
-    pub(super) peers: HashMap<SocketAddr, DropletInternalServiceClientWrapper<C>>,
+    pub(super) peers: Arc<RwLock<HashMap<SocketAddr, DropletPeer<C>>>>,
     pub running_address: SocketAddr,
 }
 
@@ -74,14 +74,13 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         let mut ring = HashRing::default();
         let mut peers = HashMap::new();
 
-        // TODO: Remove Unwrap
         for peer_addr in startup_peers {
             ring.add_node(*peer_addr);
-            peers.insert(
-                *peer_addr,
-                DropletInternalServiceClientWrapper::connect_lazy(peer_addr).unwrap(),
-            );
+            peers.insert(*peer_addr, DropletPeer::new(peer_addr));
         }
+
+        // Wrap a shared resource
+        let peers = Arc::new(RwLock::new(peers));
 
         Ok(Self {
             id,
@@ -108,7 +107,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
     }
 
     async fn heartbeat_task(&self, mut rx: Receiver<()>, tx: Sender<()>) {
-        loop {
+        'heartbeat: loop {
             if tokio::time::timeout(
                 Duration::from(self.options.heartbeat.frequency.clone()),
                 rx.changed(),
@@ -119,9 +118,11 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
                 break;
             }
 
-            for (addr, client) in self.peers.iter() {
-                if addr != &self.running_address {
-                    let ping_response = client.ping().await.is_ok();
+            for addr in self.get_all_peer_addresses() {
+                if addr != self.running_address {
+                    let client = self.get_peer_client(&addr).unwrap();
+
+                    let ping_ok = client.ping().await.is_ok();
                     println!(
                         "[PING]{}|{} -> {addr}:{}",
                         SystemTime::now()
@@ -129,17 +130,20 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
                             .expect("Clock may have gone backwards")
                             .as_millis(),
                         self.running_address,
-                        if ping_response { "OK" } else { "ERR" }
+                        if ping_ok { "OK" } else { "ERR" }
                     );
 
-                    if !ping_response
-                        && matches!(
-                            self.options.heartbeat.fail_action,
-                            HeartbeatFailAction::Failfast
-                        )
-                    {
-                        tx.send(()).unwrap();
-                        break;
+                    match self.options.heartbeat.fail_action {
+                        HeartbeatFailAction::Suspect => {
+                            self.update_peer_state(&addr, ping_ok);
+                        }
+                        HeartbeatFailAction::Failfast => {
+                            if !ping_ok {
+                                tx.send(()).unwrap();
+                                break 'heartbeat;
+                            }
+                        }
+                        HeartbeatFailAction::Ignore => {}
                     }
                 }
             }
@@ -164,6 +168,36 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         });
 
         DropletHandle::new(task, shutdown_tx1)
+    }
+
+    fn update_peer_state(&self, addr: &SocketAddr, ping_ok: bool) {
+        self.peers
+            .write()
+            .unwrap()
+            .get_mut(addr)
+            .unwrap()
+            .update_state(ping_ok);
+    }
+
+    fn get_all_peer_addresses(&self) -> Vec<SocketAddr> {
+        self.peers.read().unwrap().keys().cloned().collect()
+    }
+
+    fn get_all_peer_clients(&self) -> Vec<DropletInternalServiceClientWrapper> {
+        self.peers
+            .read()
+            .unwrap()
+            .values()
+            .map(|peer| peer.client.clone())
+            .collect()
+    }
+
+    fn get_peer_client(&self, addr: &SocketAddr) -> Option<DropletInternalServiceClientWrapper> {
+        self.peers
+            .read()
+            .unwrap()
+            .get(addr)
+            .map(|peer| peer.client.clone())
     }
 
     fn get_shards_for_key(&self, k: &[u8]) -> Result<Vec<SocketAddr>, DropletError> {
@@ -202,10 +236,8 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
 
             // Otherwise we do a network call through an internal service
             let db = self
-                .peers
-                .get(&db_addr)
-                .ok_or(DropletError::RingNotSynchronized)?
-                .clone();
+                .get_peer_client(&db_addr)
+                .ok_or(DropletError::RingNotSynchronized)?;
 
             match db.put(k, &v.encode()).await {
                 Ok(_) => acks += 1,
@@ -252,10 +284,8 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
 
             // Otherwise we do a network call through an internal service
             let db = self
-                .peers
-                .get(&db_addr)
-                .ok_or(DropletError::RingNotSynchronized)?
-                .clone();
+                .get_peer_client(&db_addr)
+                .ok_or(DropletError::RingNotSynchronized)?;
 
             match db.get(k).await {
                 Ok(v) => retrieved.push((db_addr, v)),
@@ -327,7 +357,9 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         let mut keys: HashMap<Vec<u8>, RpcClusterDataEnvelopeHeader> = HashMap::new();
         // TODO: Have a separate branch for a local read using self.db.get() + manual translate into
         // ClusterDataEnvelopeHeader
-        for client in self.peers.values() {
+        let clients = self.get_all_peer_clients();
+
+        for client in clients {
             match client.keys().await {
                 Ok(key_entries) => {
                     for key in key_entries {
@@ -363,11 +395,11 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         newest: &ClusterDataEnvelope,
     ) -> Result<(), DropletError> {
         for db_to_patch in dbs_to_patch {
-            let Some(db) = self.peers.get(db_to_patch) else {
+            let Some(peer) = self.get_peer_client(db_to_patch) else {
                 continue;
             };
 
-            let _ = db
+            let _ = peer
                 .put(k, &newest.encode())
                 .await
                 .map_err(DropletError::ReadPatchError);
@@ -394,4 +426,54 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
 
         Ok(keys)
     }
+}
+
+const DEFAULT_GRACE_PINGS: usize = 1;
+const DEFAULT_MAX_MISSED_PINGS_BEFORE_EVICTION: usize = 3;
+
+#[derive(Clone)]
+pub struct DropletPeer<C = Channel> {
+    pub(super) client: DropletInternalServiceClientWrapper<C>,
+    pub(super) state: PeerState,
+}
+
+impl DropletPeer {
+    pub fn new(addr: &SocketAddr) -> Self {
+        Self {
+            client: DropletInternalServiceClientWrapper::connect_lazy(addr).unwrap(),
+            state: PeerState::StartupGrace(DEFAULT_GRACE_PINGS),
+        }
+    }
+
+    pub fn update_state(&mut self, ping_ok: bool) {
+        self.state = match (ping_ok, self.state.clone()) {
+            (true, PeerState::Dead) => PeerState::Dead, // TODO: Re-add the node
+            // into the cluster
+            (true, _) => PeerState::Ok,
+            (false, PeerState::StartupGrace(n)) => {
+                if n > 0 {
+                    PeerState::StartupGrace(n - 1)
+                } else {
+                    PeerState::MissedPing(1)
+                }
+            }
+            (false, PeerState::Ok) => PeerState::MissedPing(1),
+            (false, PeerState::MissedPing(n)) => {
+                if n < DEFAULT_MAX_MISSED_PINGS_BEFORE_EVICTION {
+                    PeerState::MissedPing(n + 1)
+                } else {
+                    PeerState::Dead
+                }
+            }
+            (false, PeerState::Dead) => PeerState::Dead,
+        };
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum PeerState {
+    StartupGrace(usize),
+    Ok,
+    MissedPing(usize),
+    Dead,
 }

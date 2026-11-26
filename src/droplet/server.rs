@@ -70,7 +70,13 @@ where
         _: Request<RunningAddressRequest>,
     ) -> Result<Response<RunningAddressResponse>, Status> {
         Ok(Response::new(RunningAddressResponse {
-            socket_address: self.peers.keys().map(|k| k.to_string()).collect(),
+            socket_address: self
+                .peers
+                .read()
+                .unwrap()
+                .keys()
+                .map(|k| k.to_string())
+                .collect(),
         }))
     }
 
