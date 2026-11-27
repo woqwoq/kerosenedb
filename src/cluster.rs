@@ -194,7 +194,7 @@ impl LocalCluster {
 mod test {
     mod distributed_cluster {
 
-        use std::error::Error;
+        use std::{error::Error, time::Duration};
 
         use bitcask::{BitcaskInstance, options::BitcaskOptions};
 
@@ -203,7 +203,7 @@ mod test {
             droplet::client::DropletInternalServiceClientWrapper,
             envelope::{ClusterDataEnvelope, ClusterDataEnvelopeHeader},
             error::{ClusterError, DropletError},
-            options::ClusterOptions,
+            options::{ClusterHeartbeat, ClusterOptions, HeartbeatFailAction, HeartbeatFrequency},
         };
 
         async fn build_internal_clients_for_droplets(
@@ -769,6 +769,74 @@ mod test {
             // The tombstones are the freshest entries across the cluster, so the keys() should be empty
             assert!(cluster.keys().await.unwrap().is_empty());
             assert_eq!(cluster.length().await.unwrap(), 0);
+        }
+
+        #[tokio::test]
+        async fn failfast_heartbeat_kills_cluster() {
+            let dir = tempfile::tempdir().unwrap();
+            let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default().heartbeat(
+                ClusterHeartbeat::default()
+                    .frequency(HeartbeatFrequency::EveryDuration(Duration::from_millis(
+                        250,
+                    )))
+                    .fail_action(HeartbeatFailAction::Failfast),
+            );
+            let mut cluster = LocalCluster::start(dir.path(), options).unwrap();
+
+            let clients = build_internal_clients_for_droplets(&cluster).await;
+
+            // Cluster is healthy on startup
+            assert!(cluster.ping_all().await.is_ok());
+
+            // After we kill a node, we expect it to not respond to pings
+            let first = *cluster.handles.keys().next().unwrap();
+            let handle = cluster.handles.remove(&first).unwrap();
+            handle.shutdown().await;
+            assert!(cluster.clients.get(&first).unwrap().ping().await.is_err());
+
+            // Ensure we wait out the ping time
+            let _ = tokio::time::sleep(Duration::from_millis(250)).await;
+
+            // Verify every node is not responding to the ping
+            for client in clients {
+                assert!(client.ping().await.is_err());
+            }
+        }
+
+        #[tokio::test]
+        async fn ignore_heartbeat_does_nothing() {
+            let dir = tempfile::tempdir().unwrap();
+            let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default().heartbeat(
+                ClusterHeartbeat::default()
+                    .frequency(HeartbeatFrequency::EveryDuration(Duration::from_millis(
+                        250,
+                    )))
+                    .fail_action(HeartbeatFailAction::Ignore),
+            );
+            let mut cluster = LocalCluster::start(dir.path(), options).unwrap();
+
+            // Cluster is healthy on startup
+            assert!(cluster.ping_all().await.is_ok());
+
+            // After we kill a node, we expect it to not respond to pings
+            let first = *cluster.handles.keys().next().unwrap();
+            let handle = cluster.handles.remove(&first).unwrap();
+            handle.shutdown().await;
+            assert!(
+                cluster
+                    .clients
+                    .remove(&first)
+                    .unwrap()
+                    .ping()
+                    .await
+                    .is_err()
+            );
+
+            // Ensure we wait out the ping time
+            let _ = tokio::time::sleep(Duration::from_millis(250)).await;
+
+            // Verify every live node is responding to the ping
+            assert!(cluster.ping_all().await.is_ok());
         }
     }
 }
