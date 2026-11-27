@@ -66,6 +66,10 @@ impl<T: Hash + Clone + PartialEq, H: BuildHasher> HashRing<T, H> {
         }
     }
 
+    pub fn remove_node(&mut self, value: &T) {
+        self.ring.retain(|v| &v.node != value);
+    }
+
     pub fn get_node<K: Hash>(&self, key: &K) -> Option<&T> {
         if self.ring.is_empty() {
             return None;
@@ -220,6 +224,29 @@ mod test {
             assert_eq!(
                 ring.ring.len(),
                 DEFAULT_VNODES_PER_SHARD * (entries * 2) as usize
+            );
+            assert!(ring.ring.is_sorted_by(|n1, n2| n1.key <= n2.key));
+        }
+
+        #[test]
+        fn remove_node() {
+            let entries = 1000u32;
+            let mut ring = HashRing::default();
+
+            for i in 0..entries {
+                ring.add_node(i);
+            }
+            assert_eq!(ring.ring.len(), DEFAULT_VNODES_PER_SHARD * entries as usize);
+
+            for i in 0..500u32 {
+                ring.remove_node(&i);
+
+                assert_eq!(ring.ring.iter().filter(|node| node.node == i).count(), 0);
+            }
+
+            assert_eq!(
+                ring.ring.len(),
+                DEFAULT_VNODES_PER_SHARD * (entries / 2) as usize
             );
             assert!(ring.ring.is_sorted_by(|n1, n2| n1.key <= n2.key));
         }

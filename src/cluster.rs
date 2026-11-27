@@ -795,7 +795,7 @@ mod test {
             assert!(cluster.clients.get(&first).unwrap().ping().await.is_err());
 
             // Ensure we wait out the ping time
-            let _ = tokio::time::sleep(Duration::from_millis(250)).await;
+            let _ = tokio::time::sleep(Duration::from_millis(250 * 2)).await;
 
             // Verify every node is not responding to the ping
             for client in clients {
@@ -809,7 +809,7 @@ mod test {
             let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default().heartbeat(
                 ClusterHeartbeat::default()
                     .frequency(HeartbeatFrequency::EveryDuration(Duration::from_millis(
-                        250,
+                        250 * 2,
                     )))
                     .fail_action(HeartbeatFailAction::Ignore),
             );

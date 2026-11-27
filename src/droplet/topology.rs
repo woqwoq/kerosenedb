@@ -1,11 +1,86 @@
-use std::net::SocketAddr;
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    sync::{Arc, RwLock},
+};
 
 use tonic::transport::Channel;
 
-use crate::droplet::client::DropletInternalServiceClientWrapper;
+use crate::{
+    droplet::client::DropletInternalServiceClientWrapper, error::DropletError, ring::HashRing,
+};
 
 const DEFAULT_GRACE_PINGS: usize = 1;
 const DEFAULT_MAX_MISSED_PINGS_BEFORE_EVICTION: usize = 3;
+
+pub struct DropletTopology<C = Channel> {
+    pub n_replicas: usize,
+    pub own_address: SocketAddr,
+    ring: Arc<RwLock<HashRing<SocketAddr>>>,
+    peers: Arc<RwLock<HashMap<SocketAddr, DropletPeer<C>>>>,
+}
+
+impl DropletTopology {
+    pub fn new(n_replicas: usize, addr: &SocketAddr) -> Self {
+        Self {
+            n_replicas,
+            own_address: *addr,
+            ring: Arc::new(RwLock::new(HashRing::default())),
+            peers: Arc::new(RwLock::new(HashMap::default())),
+        }
+    }
+
+    pub fn add_peer(&self, addr: &SocketAddr) {
+        self.ring.write().unwrap().add_node(*addr);
+        self.peers
+            .write()
+            .unwrap()
+            .insert(*addr, DropletPeer::new(addr));
+    }
+
+    pub fn evict_peer(&self, addr: &SocketAddr) {
+        self.ring.write().unwrap().remove_node(addr);
+        let _ = self.peers.write().unwrap().remove(addr);
+    }
+
+    fn update_peer_state(&self, addr: &SocketAddr, ping_ok: bool) {
+        self.peers
+            .write()
+            .unwrap()
+            .get_mut(addr)
+            .unwrap()
+            .update_state(ping_ok);
+    }
+
+    fn get_all_peer_addresses(&self) -> Vec<SocketAddr> {
+        self.peers.read().unwrap().keys().cloned().collect()
+    }
+
+    fn get_all_peer_clients(&self) -> Vec<DropletInternalServiceClientWrapper> {
+        self.peers
+            .read()
+            .unwrap()
+            .values()
+            .map(|peer| peer.client.clone())
+            .collect()
+    }
+
+    fn get_peer_client(&self, addr: &SocketAddr) -> Option<DropletInternalServiceClientWrapper> {
+        self.peers
+            .read()
+            .unwrap()
+            .get(addr)
+            .map(|peer| peer.client.clone())
+    }
+
+    fn get_shards_for_key(&self, k: &[u8]) -> Result<Vec<SocketAddr>, DropletError> {
+        self.ring
+            .read()
+            .unwrap()
+            .get_node_replicated(&k, self.n_replicas)
+            .ok_or(DropletError::EmptyCluster)
+    }
+}
 
 #[derive(Clone)]
 pub struct DropletPeer<C = Channel> {
