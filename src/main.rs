@@ -3,9 +3,7 @@ use std::{path::PathBuf, time::Duration};
 use bitcask::BitcaskInstance;
 use kerosenedb::{
     cluster::LocalCluster,
-    options::{
-        ClusterHeartbeat, ClusterOptions, ClusterQuorum, HeartbeatFailAction, HeartbeatFrequency,
-    },
+    options::{ClusterHeartbeat, ClusterOptions, HeartbeatFailAction, HeartbeatFrequency},
 };
 use tokio::time;
 

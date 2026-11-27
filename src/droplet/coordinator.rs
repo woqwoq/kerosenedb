@@ -17,6 +17,7 @@ use crate::{
     cluster::{DropletHandle, SHARD_SUBDIR_FORMAT},
     droplet::{
         client::DropletInternalServiceClientWrapper,
+        topology::DropletPeer,
         transport_types::{
             droplet_internal_service_server::DropletInternalServiceServer,
             droplet_service_server::DropletServiceServer,
@@ -426,54 +427,4 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
 
         Ok(keys)
     }
-}
-
-const DEFAULT_GRACE_PINGS: usize = 1;
-const DEFAULT_MAX_MISSED_PINGS_BEFORE_EVICTION: usize = 3;
-
-#[derive(Clone)]
-pub struct DropletPeer<C = Channel> {
-    pub(super) client: DropletInternalServiceClientWrapper<C>,
-    pub(super) state: PeerState,
-}
-
-impl DropletPeer {
-    pub fn new(addr: &SocketAddr) -> Self {
-        Self {
-            client: DropletInternalServiceClientWrapper::connect_lazy(addr).unwrap(),
-            state: PeerState::StartupGrace(DEFAULT_GRACE_PINGS),
-        }
-    }
-
-    pub fn update_state(&mut self, ping_ok: bool) {
-        self.state = match (ping_ok, self.state.clone()) {
-            (true, PeerState::Dead) => PeerState::Dead, // TODO: Re-add the node
-            // into the cluster
-            (true, _) => PeerState::Ok,
-            (false, PeerState::StartupGrace(n)) => {
-                if n > 0 {
-                    PeerState::StartupGrace(n - 1)
-                } else {
-                    PeerState::MissedPing(1)
-                }
-            }
-            (false, PeerState::Ok) => PeerState::MissedPing(1),
-            (false, PeerState::MissedPing(n)) => {
-                if n < DEFAULT_MAX_MISSED_PINGS_BEFORE_EVICTION {
-                    PeerState::MissedPing(n + 1)
-                } else {
-                    PeerState::Dead
-                }
-            }
-            (false, PeerState::Dead) => PeerState::Dead,
-        };
-    }
-}
-
-#[derive(Debug, Clone)]
-pub enum PeerState {
-    StartupGrace(usize),
-    Ok,
-    MissedPing(usize),
-    Dead,
 }
