@@ -32,48 +32,6 @@ impl Default for DropletTopologyInner {
         }
     }
 }
-impl DropletTopologyInner {
-    fn add_peer(&mut self, addr: &SocketAddr) {
-        self.ring.add_node(*addr);
-        self.peers.insert(*addr, DropletPeer::new(addr));
-    }
-
-    fn evict_peer(&mut self, addr: &SocketAddr) {
-        self.ring.remove_node(addr);
-        let _ = self.peers.remove(addr);
-    }
-
-    fn update_peer_state(&mut self, addr: &SocketAddr, ping_ok: bool) {
-        if let Some(p) = self.peers.get_mut(addr) {
-            p.update_state(ping_ok);
-        }
-    }
-
-    fn get_all_peer_addresses(&self) -> Vec<SocketAddr> {
-        self.peers.keys().cloned().collect()
-    }
-
-    fn get_all_peer_clients(&self) -> Vec<DropletInternalServiceClientWrapper> {
-        self.peers
-            .values()
-            .map(|peer| peer.client.clone())
-            .collect()
-    }
-
-    fn get_peer_client(&self, addr: &SocketAddr) -> Option<DropletInternalServiceClientWrapper> {
-        self.peers.get(addr).map(|peer| peer.client.clone())
-    }
-
-    fn get_shards_for_key(
-        &self,
-        k: &[u8],
-        n_replicas: usize,
-    ) -> Result<Vec<SocketAddr>, DropletError> {
-        self.ring
-            .get_node_replicated(&k, n_replicas)
-            .ok_or(DropletError::EmptyCluster)
-    }
-}
 
 impl DropletTopology {
     pub fn new(n_replicas: usize, addr: &SocketAddr) -> Self {
@@ -85,37 +43,58 @@ impl DropletTopology {
     }
 
     pub fn add_peer(&self, addr: &SocketAddr) {
-        self.inner.write().unwrap().add_peer(addr);
+        let mut inner = self.inner.write().unwrap();
+        inner.ring.add_node(*addr);
+        inner.peers.insert(*addr, DropletPeer::new(addr));
     }
 
     pub fn evict_peer(&self, addr: &SocketAddr) {
-        self.inner.write().unwrap().evict_peer(addr);
+        let mut inner = self.inner.write().unwrap();
+        inner.ring.remove_node(addr);
+        let _ = inner.peers.remove(addr);
     }
 
     pub fn update_peer_state(&self, addr: &SocketAddr, ping_ok: bool) {
-        self.inner.write().unwrap().update_peer_state(addr, ping_ok);
+        let mut inner = self.inner.write().unwrap();
+        if let Some(p) = inner.peers.get_mut(addr) {
+            p.update_state(ping_ok);
+        }
     }
 
     pub fn get_all_peer_addresses(&self) -> Vec<SocketAddr> {
-        self.inner.read().unwrap().get_all_peer_addresses()
+        self.inner.read().unwrap().peers.keys().cloned().collect()
     }
 
     pub fn get_all_peer_clients(&self) -> Vec<DropletInternalServiceClientWrapper> {
-        self.inner.read().unwrap().get_all_peer_clients()
+        self.inner
+            .read()
+            .unwrap()
+            .peers
+            .values()
+            .map(|peer| peer.client.clone())
+            .collect()
     }
 
-    pub fn get_peer_client(
-        &self,
-        addr: &SocketAddr,
-    ) -> Option<DropletInternalServiceClientWrapper> {
-        self.inner.read().unwrap().get_peer_client(addr)
+    pub fn get_peer(&self, addr: &SocketAddr) -> Option<DropletPeer> {
+        self.inner.read().unwrap().peers.get(addr).cloned()
     }
 
     pub fn get_shards_for_key(&self, k: &[u8]) -> Result<Vec<SocketAddr>, DropletError> {
         self.inner
             .read()
             .unwrap()
-            .get_shards_for_key(k, self.n_replicas)
+            .ring
+            .get_node_replicated(&k, self.n_replicas)
+            .ok_or(DropletError::EmptyCluster)
+    }
+
+    pub fn len(&self) -> usize {
+        let inner = self.inner.read().unwrap();
+        inner.ring.len().min(inner.peers.len())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }
 
@@ -261,24 +240,142 @@ mod test {
     }
 
     mod droplet_topology {
-        #[tokio::test]
-        fn new() {
+        use bitcask::BitcaskInstance;
+        use tempfile::TempDir;
+
+        use crate::{
+            cluster::DropletHandle,
+            droplet::{coordinator::Droplet, topology::DropletTopology},
+            error::DropletError,
+            options::{ClusterHeartbeat, ClusterOptions, ClusterQuorum, HeartbeatFailAction},
+        };
+
+        fn setup() -> (TempDir, DropletTopology, Vec<DropletHandle>) {
             let dir = tempfile::tempdir().unwrap();
             let options = ClusterOptions::default()
                 .quorum(
                     ClusterQuorum::default()
-                        .n_replicas(1)
-                        .r_quorum(1)
-                        .w_quorum(1),
+                        .n_replicas(3)
+                        .r_quorum(2)
+                        .w_quorum(2),
                 )
-                .sharding_factor(1)
+                .sharding_factor(3)
                 .heartbeat(ClusterHeartbeat::default().fail_action(HeartbeatFailAction::Ignore));
-            let addr = "[::1]:50051".parse().unwrap();
 
-            let droplet_server: Droplet<BitcaskInstance> =
-                Droplet::new(1, dir.path(), options, &addr, &[]).unwrap();
+            let addresses = vec![
+                "[::1]:50051".parse().unwrap(),
+                "[::1]:50052".parse().unwrap(),
+                "[::1]:50053".parse().unwrap(),
+            ];
 
-            let _handle = droplet_server.run();
+            let topology = DropletTopology::new(2, &addresses[0]);
+            assert!(topology.is_empty());
+
+            let mut handles = Vec::new();
+
+            for addr in addresses.iter() {
+                let mut dir = dir.path().to_path_buf();
+                dir.push(addr.to_string());
+                let droplet_server: Droplet<BitcaskInstance> =
+                    Droplet::new(1, &dir, options.clone(), addr, &addresses).unwrap();
+
+                handles.push(droplet_server.run());
+                topology.add_peer(addr);
+            }
+
+            (dir, topology, handles)
+        }
+
+        #[tokio::test]
+        async fn new() {
+            let topology = DropletTopology::new(1, &"[::1]:50051".parse().unwrap());
+
+            assert_eq!(topology.n_replicas, 1);
+            assert_eq!(topology.own_address, "[::1]:50051".parse().unwrap());
+            assert!(topology.is_empty());
+        }
+
+        #[tokio::test]
+        async fn populate_evict() {
+            let (_dir, topology, _handles) = setup();
+
+            {
+                let inner = topology.inner.read().unwrap();
+                assert_eq!(inner.ring.len(), 3);
+                assert_eq!(inner.peers.len(), 3);
+            }
+            assert_eq!(topology.len(), 3);
+
+            for client in topology.get_all_peer_clients() {
+                assert!(client.ping().await.is_ok());
+            }
+
+            for addr in topology.get_all_peer_addresses() {
+                assert!(
+                    topology
+                        .get_peer(&addr)
+                        .unwrap()
+                        .client
+                        .ping()
+                        .await
+                        .is_ok()
+                );
+            }
+
+            for (i, addr) in topology.get_all_peer_addresses().iter().enumerate() {
+                topology.evict_peer(addr);
+                assert_eq!(topology.len(), 3 - (i + 1));
+            }
+        }
+
+        #[tokio::test]
+        async fn update_peer_state() {
+            let topology = DropletTopology::new(2, &"[::1]:50051".parse().unwrap());
+            topology.add_peer(&"[::1]:50051".parse().unwrap());
+            topology.add_peer(&"[::1]:50052".parse().unwrap());
+            topology.add_peer(&"[::1]:50053".parse().unwrap());
+
+            for addr in topology.get_all_peer_addresses() {
+                assert!(matches!(
+                    topology.get_peer(&addr).unwrap().state,
+                    crate::droplet::topology::PeerState::StartupGrace(1)
+                ));
+
+                topology.update_peer_state(&addr, true);
+
+                assert!(matches!(
+                    topology.get_peer(&addr).unwrap().state,
+                    crate::droplet::topology::PeerState::Ok
+                ));
+
+                topology.update_peer_state(&addr, false);
+
+                assert!(matches!(
+                    topology.get_peer(&addr).unwrap().state,
+                    crate::droplet::topology::PeerState::MissedPing(1)
+                ));
+            }
+        }
+
+        #[tokio::test]
+        async fn get_shards_for_key() {
+            let topology = DropletTopology::new(2, &"[::1]:50051".parse().unwrap());
+            topology.add_peer(&"[::1]:50051".parse().unwrap());
+            topology.add_peer(&"[::1]:50052".parse().unwrap());
+
+            assert_eq!(
+                topology
+                    .get_shards_for_key(&44u32.to_be_bytes())
+                    .unwrap()
+                    .len(),
+                2
+            );
+
+            let topology = DropletTopology::new(2, &"[::1]:50051".parse().unwrap());
+            assert!(matches!(
+                topology.get_shards_for_key(&44u32.to_be_bytes()),
+                Err(DropletError::EmptyCluster)
+            ));
         }
     }
 }

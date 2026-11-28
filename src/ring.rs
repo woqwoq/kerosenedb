@@ -120,7 +120,7 @@ impl<T: Hash + Clone + PartialEq, H: BuildHasher> HashRing<T, H> {
     }
 
     pub fn len(&self) -> usize {
-        self.ring.len()
+        self.ring.len() / self.vnodes
     }
 
     pub fn is_empty(&self) -> bool {
@@ -213,6 +213,7 @@ mod test {
         fn add_node() {
             let entries = 1000u32;
             let mut ring = HashRing::default();
+            assert!(ring.is_empty());
 
             for i in 0..entries {
                 ring.add_node(i);
@@ -221,6 +222,8 @@ mod test {
                 ring.add_node(i);
             }
 
+            assert_eq!(ring.len(), (entries * 2) as usize);
+            assert!(!ring.is_empty());
             assert_eq!(
                 ring.ring.len(),
                 DEFAULT_VNODES_PER_SHARD * (entries * 2) as usize
