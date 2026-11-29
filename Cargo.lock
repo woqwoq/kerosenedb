@@ -459,6 +459,7 @@ name = "kerosenedb"
 version = "0.1.0"
 dependencies = [
  "bitcask",
+ "log",
  "prost",
  "rand",
  "tempfile",

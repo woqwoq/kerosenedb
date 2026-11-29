@@ -34,7 +34,7 @@ pub struct Droplet<DB: KeyValueDatabase, C = Channel> {
     options: ClusterOptions<DB>,
 
     pub db: Arc<DB>,
-    pub topology: DropletTopology<C>,
+    pub topology: Arc<DropletTopology<C>>,
 }
 
 impl<DB: KeyValueDatabase> Clone for Droplet<DB> {
@@ -66,7 +66,10 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
                 DropletError::EngineStartupFailure(Status::internal(e.to_string()))
             })?);
 
-        let topology = DropletTopology::new(options.quorum.n_replicas, running_address);
+        let topology = Arc::new(DropletTopology::new(
+            options.quorum.n_replicas,
+            running_address,
+        ));
 
         for peer_addr in startup_peers {
             topology.add_peer(peer_addr);
@@ -108,12 +111,13 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
 
             for addr in self.topology.get_all_peer_addresses() {
                 if addr != self.topology.own_address {
+                    // TODO: Think through what happens here
                     let Some(client) = self.topology.get_peer(&addr).map(|p| p.client) else {
                         continue;
                     };
 
                     let ping_ok = client.ping().await.is_ok();
-                    println!(
+                    log::info!(
                         "[PING]{}|{} -> {addr}:{}",
                         SystemTime::now()
                             .duration_since(UNIX_EPOCH)

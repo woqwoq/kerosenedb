@@ -1,8 +1,4 @@
-use std::{
-    collections::HashMap,
-    net::SocketAddr,
-    sync::{Arc, RwLock},
-};
+use std::{collections::HashMap, net::SocketAddr, sync::RwLock};
 
 use tonic::transport::Channel;
 
@@ -13,13 +9,23 @@ use crate::{
 const DEFAULT_GRACE_PINGS: usize = 1;
 const DEFAULT_MAX_MISSED_PINGS_BEFORE_EVICTION: usize = 3;
 
-#[derive(Clone)]
 pub struct DropletTopology<C = Channel> {
     pub n_replicas: usize,
     pub own_address: SocketAddr,
-    inner: Arc<RwLock<DropletTopologyInner<C>>>,
+    inner: RwLock<DropletTopologyInner<C>>,
 }
 
+impl Clone for DropletTopology {
+    fn clone(&self) -> Self {
+        Self {
+            n_replicas: self.n_replicas,
+            own_address: self.own_address,
+            inner: RwLock::new(self.inner.read().unwrap().clone()),
+        }
+    }
+}
+
+#[derive(Clone)]
 pub struct DropletTopologyInner<C = Channel> {
     ring: HashRing<SocketAddr>,
     peers: HashMap<SocketAddr, DropletPeer<C>>,
@@ -39,7 +45,7 @@ impl DropletTopology {
         Self {
             n_replicas,
             own_address: *addr,
-            inner: Arc::new(RwLock::new(DropletTopologyInner::default())),
+            inner: RwLock::new(DropletTopologyInner::default()),
         }
     }
 
