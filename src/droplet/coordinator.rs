@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::{Arc, RwLock},
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -16,8 +16,7 @@ use tonic::{
 use crate::{
     cluster::{DropletHandle, SHARD_SUBDIR_FORMAT},
     droplet::{
-        client::DropletInternalServiceClientWrapper,
-        topology::DropletPeer,
+        topology::DropletTopology,
         transport_types::{
             droplet_internal_service_server::DropletInternalServiceServer,
             droplet_service_server::DropletServiceServer,
@@ -27,7 +26,6 @@ use crate::{
     envelope::{ClusterDataEnvelope, ClusterDataEnvelopeHeader},
     error::{DropletError, QuorumError},
     options::{ClusterOptions, HeartbeatFailAction},
-    ring::HashRing,
 };
 
 pub struct Droplet<DB: KeyValueDatabase, C = Channel> {
@@ -35,10 +33,8 @@ pub struct Droplet<DB: KeyValueDatabase, C = Channel> {
     dir: PathBuf,
     options: ClusterOptions<DB>,
 
-    pub(super) db: Arc<DB>,
-    ring: HashRing<SocketAddr>,
-    pub(super) peers: Arc<RwLock<HashMap<SocketAddr, DropletPeer<C>>>>,
-    pub running_address: SocketAddr,
+    pub db: Arc<DB>,
+    pub topology: DropletTopology<C>,
 }
 
 impl<DB: KeyValueDatabase> Clone for Droplet<DB> {
@@ -48,9 +44,7 @@ impl<DB: KeyValueDatabase> Clone for Droplet<DB> {
             dir: self.dir.clone(),
             options: self.options.clone(),
             db: self.db.clone(),
-            ring: self.ring.clone(),
-            peers: self.peers.clone(),
-            running_address: self.running_address,
+            topology: self.topology.clone(),
         }
     }
 }
@@ -72,25 +66,18 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
                 DropletError::EngineStartupFailure(Status::internal(e.to_string()))
             })?);
 
-        let mut ring = HashRing::default();
-        let mut peers = HashMap::new();
+        let topology = DropletTopology::new(options.quorum.n_replicas, running_address);
 
         for peer_addr in startup_peers {
-            ring.add_node(*peer_addr);
-            peers.insert(*peer_addr, DropletPeer::new(peer_addr));
+            topology.add_peer(peer_addr);
         }
-
-        // Wrap a shared resource
-        let peers = Arc::new(RwLock::new(peers));
 
         Ok(Self {
             id,
             dir,
             options,
             db,
-            ring,
-            peers,
-            running_address: *running_address,
+            topology,
         })
     }
 
@@ -119,9 +106,11 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
                 break;
             }
 
-            for addr in self.get_all_peer_addresses() {
-                if addr != self.running_address {
-                    let client = self.get_peer_client(&addr).unwrap();
+            for addr in self.topology.get_all_peer_addresses() {
+                if addr != self.topology.own_address {
+                    let Some(client) = self.topology.get_peer(&addr).map(|p| p.client) else {
+                        continue;
+                    };
 
                     let ping_ok = client.ping().await.is_ok();
                     println!(
@@ -130,13 +119,13 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
                             .duration_since(UNIX_EPOCH)
                             .expect("Clock may have gone backwards")
                             .as_millis(),
-                        self.running_address,
+                        self.topology.own_address,
                         if ping_ok { "OK" } else { "ERR" }
                     );
 
                     match self.options.heartbeat.fail_action {
                         HeartbeatFailAction::Suspect => {
-                            self.update_peer_state(&addr, ping_ok);
+                            self.topology.update_peer_state(&addr, ping_ok);
                         }
                         HeartbeatFailAction::Failfast => {
                             if !ping_ok {
@@ -156,7 +145,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         DB: KeyValueDatabase + Send + Sync + 'static,
         DB::Options: Send + Sync + 'static,
     {
-        let addr = self.running_address;
+        let addr = self.topology.own_address;
 
         let (shutdown_tx1, shutdown_rx1) = tokio::sync::watch::channel::<()>(());
         let shutdown_tx2 = shutdown_tx1.clone();
@@ -171,54 +160,14 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         DropletHandle::new(task, shutdown_tx1)
     }
 
-    fn update_peer_state(&self, addr: &SocketAddr, ping_ok: bool) {
-        self.peers
-            .write()
-            .unwrap()
-            .get_mut(addr)
-            .unwrap()
-            .update_state(ping_ok);
-    }
-
-    fn get_all_peer_addresses(&self) -> Vec<SocketAddr> {
-        self.peers.read().unwrap().keys().cloned().collect()
-    }
-
-    fn get_all_peer_clients(&self) -> Vec<DropletInternalServiceClientWrapper> {
-        self.peers
-            .read()
-            .unwrap()
-            .values()
-            .map(|peer| peer.client.clone())
-            .collect()
-    }
-
-    fn get_peer_client(&self, addr: &SocketAddr) -> Option<DropletInternalServiceClientWrapper> {
-        self.peers
-            .read()
-            .unwrap()
-            .get(addr)
-            .map(|peer| peer.client.clone())
-    }
-
-    fn get_shards_for_key(&self, k: &[u8]) -> Result<Vec<SocketAddr>, DropletError> {
-        self.ring
-            .get_node_replicated(&k, self.options.quorum.n_replicas)
-            .ok_or(DropletError::EmptyCluster)
-    }
-
     pub async fn put_coordinated(
         &self,
         k: &[u8],
         v: ClusterDataEnvelope,
     ) -> Result<(), DropletError> {
-        if self.ring.is_empty() {
-            return Err(DropletError::EmptyCluster);
-        }
-
         // Ask HashRing what nodes will house the new KV pair: First node as per the hashed key and
         // n clockwise-next replicas according to quorum
-        let db_ids = self.get_shards_for_key(k)?;
+        let db_ids = self.topology.get_shards_for_key(k)?;
 
         // Perform the operation for every node and count acks
         // TODO: add proper handling for a node that failed
@@ -227,7 +176,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
 
         for db_addr in db_ids {
             // When the current node (coordinator) is one of the replicas we do a local write
-            if db_addr == self.running_address {
+            if db_addr == self.topology.own_address {
                 match self.db.put(k, &v.encode()) {
                     Ok(()) => acks += 1,
                     Err(e) => failures.push(Status::internal(format!("{e}"))),
@@ -237,7 +186,9 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
 
             // Otherwise we do a network call through an internal service
             let db = self
-                .get_peer_client(&db_addr)
+                .topology
+                .get_peer(&db_addr)
+                .map(|p| p.client)
                 .ok_or(DropletError::RingNotSynchronized)?;
 
             match db.put(k, &v.encode()).await {
@@ -257,14 +208,9 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
     }
 
     pub async fn get_coordinated(&self, k: &[u8]) -> Result<Option<Box<[u8]>>, DropletError> {
-        // TODO: Return None instead of Error?
-        if self.ring.is_empty() {
-            return Err(DropletError::EmptyCluster);
-        }
-
         // Ask HashRing what nodes house the given key: First node as per the hashed key and
         // n clockwise-next replicas according to quorum
-        let db_addrs = self.get_shards_for_key(k)?;
+        let db_addrs = self.topology.get_shards_for_key(k)?;
 
         // TODO: add proper handling for a node that failed
         let mut failures: Vec<Status> = Vec::new();
@@ -275,7 +221,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         // Perform the operation for every node and count acks
         for db_addr in db_addrs {
             // When the current node (coordinator) is one of the replicas we do a local write
-            if db_addr == self.running_address {
+            if db_addr == self.topology.own_address {
                 match self.db.get(k) {
                     Ok(value) => retrieved.push((db_addr, value)),
                     Err(e) => failures.push(Status::internal(format!("{e}"))),
@@ -285,7 +231,9 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
 
             // Otherwise we do a network call through an internal service
             let db = self
-                .get_peer_client(&db_addr)
+                .topology
+                .get_peer(&db_addr)
+                .map(|p| p.client)
                 .ok_or(DropletError::RingNotSynchronized)?;
 
             match db.get(k).await {
@@ -351,14 +299,10 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
     }
 
     pub async fn keys_coordinated(&self) -> Result<Vec<Box<[u8]>>, DropletError> {
-        if self.ring.is_empty() {
-            return Err(DropletError::EmptyCluster);
-        }
-
         let mut keys: HashMap<Vec<u8>, RpcClusterDataEnvelopeHeader> = HashMap::new();
         // TODO: Have a separate branch for a local read using self.db.get() + manual translate into
         // ClusterDataEnvelopeHeader
-        let clients = self.get_all_peer_clients();
+        let clients = self.topology.get_all_peer_clients();
 
         for client in clients {
             match client.keys().await {
@@ -396,7 +340,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         newest: &ClusterDataEnvelope,
     ) -> Result<(), DropletError> {
         for db_to_patch in dbs_to_patch {
-            let Some(peer) = self.get_peer_client(db_to_patch) else {
+            let Some(peer) = self.topology.get_peer(db_to_patch).map(|p| p.client) else {
                 continue;
             };
 
