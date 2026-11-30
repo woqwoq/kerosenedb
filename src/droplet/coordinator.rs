@@ -117,7 +117,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
                     emit_heartbeat_log(&self.topology.own_address, &addr, ping_ok);
 
                     match self.options.heartbeat.fail_action {
-                        HeartbeatFailAction::Suspect(_) => {
+                        HeartbeatFailAction::Suspect => {
                             self.topology.update_peer_state(&addr, ping_ok);
                         }
                         HeartbeatFailAction::Failfast => {
