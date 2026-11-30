@@ -3,7 +3,7 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use bitcask::KeyValueDatabase;
@@ -25,6 +25,7 @@ use crate::{
     },
     envelope::{ClusterDataEnvelope, ClusterDataEnvelopeHeader},
     error::{DropletError, QuorumError},
+    log::{emit_droplet_start_log, emit_heartbeat_log},
     options::{ClusterOptions, HeartbeatFailAction},
 };
 
@@ -49,7 +50,6 @@ impl<DB: KeyValueDatabase> Clone for Droplet<DB> {
     }
 }
 
-// TODO: Add healthcheck background job
 impl<DB: KeyValueDatabase> Droplet<DB> {
     pub fn new(
         id: usize,
@@ -66,10 +66,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
                 DropletError::EngineStartupFailure(Status::internal(e.to_string()))
             })?);
 
-        let topology = Arc::new(DropletTopology::new(
-            options.quorum.n_replicas,
-            running_address,
-        ));
+        let topology = Arc::new(DropletTopology::with_options(&options, running_address));
 
         for peer_addr in startup_peers {
             topology.add_peer(peer_addr);
@@ -117,18 +114,10 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
                     };
 
                     let ping_ok = client.ping().await.is_ok();
-                    log::info!(
-                        "[PING]{}|{} -> {addr}:{}",
-                        SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .expect("Clock may have gone backwards")
-                            .as_millis(),
-                        self.topology.own_address,
-                        if ping_ok { "OK" } else { "ERR" }
-                    );
+                    emit_heartbeat_log(&self.topology.own_address, &addr, ping_ok);
 
                     match self.options.heartbeat.fail_action {
-                        HeartbeatFailAction::Suspect => {
+                        HeartbeatFailAction::Suspect(_) => {
                             self.topology.update_peer_state(&addr, ping_ok);
                         }
                         HeartbeatFailAction::Failfast => {
@@ -161,6 +150,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
             let _ = tokio::join!(droplet_server, heartbeat);
         });
 
+        emit_droplet_start_log(&addr);
         DropletHandle::new(task, shutdown_tx1)
     }
 
