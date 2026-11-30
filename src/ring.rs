@@ -36,14 +36,23 @@ impl<T: Hash + Clone + PartialEq> Default for HashRing<T> {
 }
 
 impl<T: Hash + Clone + PartialEq, H: BuildHasher> HashRing<T, H> {
-    pub fn new(hasher: H, vnodes: usize) -> Self {
+    pub fn with_hasher(hasher: H, vnodes: usize) -> Self {
         Self {
             vnodes,
             ring: Vec::new(),
             hasher,
         }
     }
+}
 
+impl<T: Hash + Clone + PartialEq> HashRing<T> {
+    pub fn new(vnodes: usize) -> Self {
+        Self {
+            vnodes,
+            ring: Vec::new(),
+            hasher: BuildHasherDefault::new(),
+        }
+    }
     pub fn add_node(&mut self, value: T) {
         for i in 0..self.vnodes {
             let key = self.hasher.hash_one((&value, i));
@@ -203,7 +212,8 @@ mod test {
         #[test]
         fn new() {
             let hasher = BuildHasherDefault::new();
-            let ring: HashRing<u32> = HashRing::new(hasher.clone(), DEFAULT_VNODES_PER_SHARD);
+            let ring: HashRing<u32> =
+                HashRing::with_hasher(hasher.clone(), DEFAULT_VNODES_PER_SHARD);
 
             assert!(ring.ring.is_empty());
             assert_eq!(ring.hasher, hasher);

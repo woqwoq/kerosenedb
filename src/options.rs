@@ -8,6 +8,10 @@ pub const DEFAULT_SHARDING_FACTOR: usize = 5;
 pub const DEFAULT_REPLICATION_FACTOR: usize = 3;
 pub const DEFAULT_VNODES_PER_SHARD: usize = 3;
 
+// Suspect lifecycle model options
+pub const DEFAULT_GRACE_PINGS: usize = 1;
+pub const DEFAULT_MAX_MISSED_PINGS_BEFORE_EVICTION: usize = 3;
+
 pub struct ClusterOptions<DB: KeyValueDatabase> {
     pub sharding_factor: usize,
     pub vnodes_per_shard: usize,
@@ -174,10 +178,23 @@ pub enum HeartbeatFailAction {
     Suspect,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct ClusterHeartbeat {
     pub frequency: HeartbeatFrequency,
     pub fail_action: HeartbeatFailAction,
+    pub startup_grace_pings: usize,
+    pub max_pings_before_evict: usize,
+}
+
+impl Default for ClusterHeartbeat {
+    fn default() -> Self {
+        Self {
+            frequency: Default::default(),
+            fail_action: Default::default(),
+            startup_grace_pings: DEFAULT_GRACE_PINGS,
+            max_pings_before_evict: DEFAULT_MAX_MISSED_PINGS_BEFORE_EVICTION,
+        }
+    }
 }
 
 impl ClusterHeartbeat {
@@ -193,6 +210,7 @@ impl ClusterHeartbeat {
 
         Ok(())
     }
+
     pub fn frequency(mut self, new: HeartbeatFrequency) -> Self {
         self.frequency = new;
         self
@@ -200,6 +218,16 @@ impl ClusterHeartbeat {
 
     pub fn fail_action(mut self, new: HeartbeatFailAction) -> Self {
         self.fail_action = new;
+        self
+    }
+
+    pub fn startup_grace_pings(mut self, new: usize) -> Self {
+        self.startup_grace_pings = new;
+        self
+    }
+
+    pub fn max_pings_before_evict(mut self, new: usize) -> Self {
+        self.max_pings_before_evict = new;
         self
     }
 }
