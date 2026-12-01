@@ -636,6 +636,26 @@ mod test {
                     "record of 38 bytes is larger than the maximum datafile size and cannot be written",
                 ],
             );
+
+            // Invoke an engine write failure due to written entry being larger than the allowed
+            // datafile size
+            let Err(err) = cluster.remove(&1u32.to_be_bytes()).await else {
+                panic!("expected error");
+            };
+
+            assert!(matches!(
+                err,
+                ClusterError::DropletError(DropletError::PeerError(_))
+            ));
+            assert_error_must_contain(
+                err,
+                &[
+                    "quorum error",
+                    "bitcask put failure",
+                    // 21B header + 4B Key + 9B envelope = 34B
+                    "record of 34 bytes is larger than the maximum datafile size and cannot be written",
+                ],
+            );
         }
 
         #[tokio::test]

@@ -231,3 +231,5 @@ impl ClusterHeartbeat {
         self
     }
 }
+
+// TODO: Unit test validate() on all options

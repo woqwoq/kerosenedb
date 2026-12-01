@@ -34,7 +34,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &peers,
     )
     .unwrap();
-    let a = d1.run();
+    let _a = d1.run();
     // let _cluster = LocalCluster::start(&dir, options.clone()).unwrap();
 
     time::sleep(time::Duration::from_secs(20)).await;

@@ -122,7 +122,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
                         }
                         HeartbeatFailAction::Failfast => {
                             if !ping_ok {
-                                tx.send(()).unwrap();
+                                let _ = tx.send(());
                                 break 'heartbeat;
                             }
                         }
