@@ -122,7 +122,7 @@ impl ClusterQuorum {
             return Err(InvalidOptionError::NonZeroField(String::from("w_quorum")));
         }
 
-        // Read/Write Overlam Invariant: R + W > N
+        // Read/Write Overlap Invariant: R + W > N
         if self.r_quorum + self.w_quorum <= self.n_replicas {
             return Err(InvalidOptionError::GreaterThanField(
                 String::from("r_quorum and w_quorum"),
@@ -232,4 +232,90 @@ impl ClusterHeartbeat {
     }
 }
 
-// TODO: Unit test validate() on all options
+#[cfg(test)]
+mod validate {
+
+    use bitcask::BitcaskInstance;
+
+    use crate::{
+        error::InvalidOptionError,
+        options::{ClusterHeartbeat, ClusterOptions, ClusterQuorum, HeartbeatFrequency},
+    };
+
+    #[test]
+    fn cluster_heartbeat() {
+        assert!(ClusterHeartbeat::default().validate().is_ok());
+
+        // Allow zero grace pings and missed pings before evict.
+        assert!(
+            ClusterHeartbeat::default()
+                .startup_grace_pings(0)
+                .max_pings_before_evict(0)
+                .validate()
+                .is_ok()
+        );
+
+        // Not allow negative range
+        assert!(matches!(
+            ClusterHeartbeat::default()
+                .frequency(HeartbeatFrequency::RandomMillis { start: 2, end: 1 })
+                .validate(),
+            Err(InvalidOptionError::GreaterThanField(_, _))
+        ));
+    }
+
+    #[test]
+    fn cluster_quorum() {
+        assert!(ClusterQuorum::default().validate().is_ok());
+
+        // Forbid zeros anywhere
+        assert!(matches!(
+            ClusterQuorum::default().n_replicas(0).validate(),
+            Err(InvalidOptionError::NonZeroField(_))
+        ));
+
+        assert!(matches!(
+            ClusterQuorum::default().r_quorum(0).validate(),
+            Err(InvalidOptionError::NonZeroField(_))
+        ));
+
+        assert!(matches!(
+            ClusterQuorum::default().w_quorum(0).validate(),
+            Err(InvalidOptionError::NonZeroField(_))
+        ));
+
+        // Enforce a minumum RW overlap
+        assert!(matches!(
+            ClusterQuorum::default()
+                .n_replicas(5)
+                .r_quorum(1)
+                .w_quorum(1)
+                .validate(),
+            Err(InvalidOptionError::GreaterThanField(_, _))
+        ));
+    }
+
+    #[test]
+    fn cluster_options() {
+        assert!(
+            ClusterOptions::<BitcaskInstance>::default()
+                .validate()
+                .is_ok()
+        );
+
+        // Forbid zeros
+        assert!(matches!(
+            ClusterOptions::<BitcaskInstance>::default()
+                .sharding_factor(0)
+                .validate(),
+            Err(InvalidOptionError::NonZeroField(_))
+        ));
+
+        assert!(matches!(
+            ClusterOptions::<BitcaskInstance>::default()
+                .vnodes_per_shard(0)
+                .validate(),
+            Err(InvalidOptionError::NonZeroField(_))
+        ));
+    }
+}
