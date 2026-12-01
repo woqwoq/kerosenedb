@@ -16,7 +16,7 @@ use tonic::{
 use crate::{
     cluster::{DropletHandle, SHARD_SUBDIR_FORMAT},
     droplet::{
-        topology::DropletTopology,
+        topology::{DropletTopology, PeerState},
         transport_types::{
             droplet_internal_service_server::DropletInternalServiceServer,
             droplet_service_server::DropletServiceServer,
@@ -119,6 +119,12 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
                     match self.options.heartbeat.fail_action {
                         HeartbeatFailAction::Suspect => {
                             self.topology.update_peer_state(&addr, ping_ok);
+
+                            if let Some(peer) = self.topology.get_peer(&addr)
+                                && matches!(peer.state, PeerState::Dead)
+                            {
+                                self.topology.evict_peer(&addr);
+                            }
                         }
                         HeartbeatFailAction::Failfast => {
                             if !ping_ok {

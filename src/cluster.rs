@@ -203,7 +203,10 @@ mod test {
             droplet::client::DropletInternalServiceClientWrapper,
             envelope::{ClusterDataEnvelope, ClusterDataEnvelopeHeader},
             error::{ClusterError, DropletError},
-            options::{ClusterHeartbeat, ClusterOptions, HeartbeatFailAction, HeartbeatFrequency},
+            options::{
+                ClusterHeartbeat, ClusterOptions, ClusterQuorum, HeartbeatFailAction,
+                HeartbeatFrequency,
+            },
         };
 
         async fn build_internal_clients_for_droplets(
@@ -829,7 +832,7 @@ mod test {
             let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default().heartbeat(
                 ClusterHeartbeat::default()
                     .frequency(HeartbeatFrequency::EveryDuration(Duration::from_millis(
-                        250 * 2,
+                        250,
                     )))
                     .fail_action(HeartbeatFailAction::Ignore),
             );
@@ -853,10 +856,77 @@ mod test {
             );
 
             // Ensure we wait out the ping time
-            let _ = tokio::time::sleep(Duration::from_millis(250)).await;
+            let _ = tokio::time::sleep(Duration::from_millis(250 * 2)).await;
 
             // Verify every live node is responding to the ping
             assert!(cluster.ping_all().await.is_ok());
+        }
+
+        #[tokio::test]
+        async fn suspect_dead_droplet_removed_from_nodes() {
+            const HB_FREQUENCY_MILLIS: u64 = 250;
+            const HB_SLEEP_MILLIS: u64 = HB_FREQUENCY_MILLIS * 2;
+
+            let dir = tempfile::tempdir().unwrap();
+            // Enforce a strict quorum so all n replicas should respond
+            let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default()
+                .sharding_factor(4)
+                .quorum(
+                    ClusterQuorum::default()
+                        .n_replicas(3)
+                        .r_quorum(3)
+                        .w_quorum(3),
+                )
+                .heartbeat(
+                    ClusterHeartbeat::default()
+                        .frequency(HeartbeatFrequency::EveryDuration(Duration::from_millis(
+                            HB_FREQUENCY_MILLIS,
+                        )))
+                        .fail_action(HeartbeatFailAction::Suspect)
+                        .startup_grace_pings(2)
+                        .max_pings_before_evict(1),
+                );
+
+            let mut cluster = LocalCluster::start(dir.path(), options).unwrap();
+
+            // Fill 3 replicas with an entry
+            assert!(
+                cluster
+                    .put(&1u32.to_be_bytes(), &1u32.to_be_bytes())
+                    .await
+                    .is_ok()
+            );
+
+            // Kill one of the replicas
+            let mut replicas = detach_replica_droplets(&mut cluster, &1u32.to_be_bytes()).await;
+            replicas.remove(0).shutdown().await;
+
+            // Wait for the Droplet to get evicted by peers:
+            // 2 Grace Pings * 250*2 + 1 Missed Ping * 250*2 + 1 Dead Ping * 250*2
+            let _ = tokio::time::sleep(Duration::from_millis(
+                2 * HB_SLEEP_MILLIS + 2 * HB_SLEEP_MILLIS,
+            ))
+            .await;
+
+            // At this point the peers have kicked the dead node from their topologies, so when they
+            // try to write, they will be directed to the next replica
+
+            // Verify the write passess
+            assert!(
+                cluster
+                    .put(&1u32.to_be_bytes(), &1u32.to_be_bytes())
+                    .await
+                    .is_ok()
+            );
+
+            // Verify the remaining replica contains the entry
+            let ic = DropletInternalServiceClientWrapper::connect_lazy(
+                cluster.clients.keys().next().unwrap(),
+            )
+            .unwrap();
+
+            assert!(ic.contains(&1u32.to_be_bytes()).await.unwrap());
+            assert_eq!(cluster.running_addresses().await.unwrap().len(), 3);
         }
     }
 }

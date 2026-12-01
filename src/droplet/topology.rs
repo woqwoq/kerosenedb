@@ -117,6 +117,10 @@ impl DropletTopology {
             .ok_or(DropletError::EmptyCluster)
     }
 
+    pub fn contains_peer(&self, peer: &SocketAddr) -> bool {
+        self.inner.read().unwrap().peers.contains_key(peer)
+    }
+
     pub fn len(&self) -> usize {
         let inner = self.inner.read().unwrap();
         inner.ring.len().min(inner.peers.len())
