@@ -83,11 +83,13 @@ impl DropletTopology {
         let _ = inner.peers.remove(addr);
     }
 
-    pub fn update_peer_state(&self, addr: &SocketAddr, ping_ok: bool) {
+    pub fn update_peer_state(&self, addr: &SocketAddr, ping_ok: bool) -> Option<PeerState> {
         let mut inner = self.inner.write().unwrap();
         if let Some(p) = inner.peers.get_mut(addr) {
-            p.update_state(ping_ok, self.max_pings_before_evict);
+            return Some(p.update_state(ping_ok, self.max_pings_before_evict));
         }
+
+        None
     }
 
     pub fn get_all_peer_addresses(&self) -> Vec<SocketAddr> {
@@ -152,7 +154,11 @@ impl DropletPeer {
         }
     }
 
-    pub fn update_state(&mut self, ping_ok: bool, max_missed_pings_before_eviction: usize) {
+    pub fn update_state(
+        &mut self,
+        ping_ok: bool,
+        max_missed_pings_before_eviction: usize,
+    ) -> PeerState {
         self.state = match (ping_ok, self.state.clone()) {
             (true, PeerState::Dead) => PeerState::Dead, // TODO: Re-add the node
             // into the cluster
@@ -176,6 +182,8 @@ impl DropletPeer {
             }
             (false, PeerState::Dead) => PeerState::Dead,
         };
+
+        self.state.clone()
     }
 }
 

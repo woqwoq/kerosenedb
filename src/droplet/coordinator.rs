@@ -118,10 +118,10 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
 
                     match self.options.heartbeat.fail_action {
                         HeartbeatFailAction::Suspect => {
-                            self.topology.update_peer_state(&addr, ping_ok);
-
-                            if let Some(peer) = self.topology.get_peer(&addr)
-                                && matches!(peer.state, PeerState::Dead)
+                            // TODO: Make this operation atomic (move the internal locks to be
+                            // managed by the Droplet)
+                            if let Some(state) = self.topology.update_peer_state(&addr, ping_ok)
+                                && matches!(state, PeerState::Dead)
                             {
                                 self.topology.evict_peer(&addr);
                             }
