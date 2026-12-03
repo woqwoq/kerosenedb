@@ -8,6 +8,7 @@ service DropletService {
   rpc Put(PutRequest) returns (PutResponse) {}
   rpc Remove(RemoveRequest) returns (RemoveResponse) {}
   rpc Ping(PingRequest) returns (PingResponse) {}
+  // TODO: Rename this to Topology. Perform scatter-gather and return every node's view of the topology.
   rpc RunningAddress(RunningAddressRequest) returns (RunningAddressResponse) {}
   rpc Contains(ContainsRequest) returns (ContainsResponse) {}
   rpc Length(LengthRequest) returns (LengthResponse) {}
@@ -70,6 +71,7 @@ service DropletInternalService {
   rpc GetInternal(GetInternalRequest) returns (GetInternalResponse) {}
   rpc PutInternal(PutInternalRequest) returns (PutInternalResponse) {}
   rpc PingInternal(PingInternalRequest) returns (PingInternalResponse) {}
+  rpc Peers(PeersRequest) returns (PeersResponse) {}
   rpc ContainsInternal(ContainsInternalRequest) returns (ContainsInternalResponse) {}
   rpc KeysInternal(KeysInternalRequest) returns (KeysInternalResponse) {}
 }
@@ -93,6 +95,12 @@ message PutInternalResponse {}
 message PingInternalRequest {}
 message PingInternalResponse {}
 
+// Peers
+message PeersRequest {}
+message PeersResponse {
+  repeated string socket_address = 1;
+}
+
 // Contains
 message ContainsInternalRequest {
   bytes key = 1;
@@ -101,6 +109,7 @@ message ContainsInternalResponse {
   bool contains = 1;
 }
 
+// Keys
 message KeysInternalRequest {}
 message KeysInternalResponse {
   message KeyEntry {
