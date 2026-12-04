@@ -8,8 +8,8 @@ use tonic::{
 use crate::{
     droplet::transport_types::{
         ContainsInternalRequest, ContainsRequest, GetInternalRequest, GetRequest,
-        KeysInternalRequest, KeysRequest, LengthRequest, PingInternalRequest, PingRequest,
-        PutInternalRequest, PutRequest, RemoveRequest, RunningAddressRequest,
+        KeysInternalRequest, KeysRequest, LengthRequest, PeersInternalRequest, PingInternalRequest,
+        PingRequest, PutInternalRequest, PutRequest, RemoveRequest, RunningAddressRequest,
         droplet_internal_service_client::DropletInternalServiceClient,
         droplet_service_client::DropletServiceClient, keys_internal_response::KeyEntry,
     },
@@ -51,6 +51,10 @@ impl DropletInternalServiceClientWrapper {
         Request::new(PingInternalRequest::default())
     }
 
+    fn build_peers_internal_request() -> Request<PeersInternalRequest> {
+        Request::new(PeersInternalRequest::default())
+    }
+
     fn build_contains_internal_request(key: &[u8]) -> Request<ContainsInternalRequest> {
         Request::new(ContainsInternalRequest { key: key.to_vec() })
     }
@@ -81,6 +85,26 @@ impl DropletInternalServiceClientWrapper {
             .ping_internal(Self::build_ping_internal_request())
             .await
             .map(|_| ())
+    }
+
+    pub async fn peers(&self) -> Result<Vec<SocketAddr>, Status> {
+        self.inner
+            .clone()
+            .peers_internal(Self::build_peers_internal_request())
+            .await
+            .map(|response| {
+                response
+                    .into_inner()
+                    .peers
+                    .iter()
+                    .map(|addr_str| {
+                        addr_str
+                            .parse()
+                            .map_err(|e| Status::internal(format!("{e}")))
+                    })
+                    .collect()
+            })
+            .and_then(|e| e)
     }
 
     pub async fn contains(&self, key: &[u8]) -> Result<bool, Status> {
@@ -240,44 +264,36 @@ mod internal {
     use std::net::SocketAddr;
 
     use bitcask::BitcaskInstance;
-    use tokio::task::JoinHandle;
-    use tonic::{Request, transport::Server};
+    use tonic::Request;
 
     use crate::{
+        cluster::DropletHandle,
         droplet::{
             client::{DropletInternalServiceClientWrapper, socket_addr_to_url},
             coordinator::Droplet,
             transport_types::{
                 ContainsInternalRequest, GetInternalRequest, PingInternalRequest,
-                PutInternalRequest, droplet_internal_service_server::DropletInternalServiceServer,
-                droplet_service_server::DropletServiceServer,
+                PutInternalRequest,
             },
         },
         envelope::ClusterDataEnvelope,
         options::ClusterOptions,
     };
 
-    async fn start_droplet(addr: &SocketAddr) -> (SocketAddr, JoinHandle<()>) {
-        let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
-        let addr = listener.local_addr().unwrap();
+    async fn allocate_free_addr() -> SocketAddr {
+        let listener = tokio::net::TcpListener::bind("[::1]:0".parse::<SocketAddr>().unwrap())
+            .await
+            .unwrap();
+        listener.local_addr().unwrap()
+    }
 
-        (
-            addr,
-            tokio::spawn(async move {
-                let dir = tempfile::tempdir().unwrap();
-                let droplet_server: Droplet<BitcaskInstance> =
-                    Droplet::new(1, dir.path(), ClusterOptions::default(), &addr, &[]).unwrap();
+    async fn start_droplet_with_peers(addr: &SocketAddr, peers: &[SocketAddr]) -> DropletHandle {
+        let dir = tempfile::tempdir().unwrap();
 
-                println!("Droplet server listening on {addr}");
+        let droplet_server: Droplet<BitcaskInstance> =
+            Droplet::new(1, dir.path(), ClusterOptions::default(), addr, peers).unwrap();
 
-                Server::builder()
-                    .add_service(DropletServiceServer::new(droplet_server.clone()))
-                    .add_service(DropletInternalServiceServer::new(droplet_server))
-                    .serve(addr)
-                    .await
-                    .unwrap();
-            }),
-        )
+        droplet_server.run()
     }
 
     #[test]
@@ -346,7 +362,8 @@ mod internal {
 
     #[tokio::test]
     async fn ping() {
-        let (addr, _droplet) = start_droplet(&"[::1]:0".parse().unwrap()).await;
+        let addr = allocate_free_addr().await;
+        let _droplet = start_droplet_with_peers(&addr, &[]).await;
         let client = DropletInternalServiceClientWrapper::connect_lazy(&addr).unwrap();
 
         assert!(client.ping().await.is_ok());
@@ -354,7 +371,8 @@ mod internal {
 
     #[tokio::test]
     async fn put() {
-        let (addr, _droplet) = start_droplet(&"[::1]:0".parse().unwrap()).await;
+        let addr = allocate_free_addr().await;
+        let _droplet = start_droplet_with_peers(&addr, &[]).await;
         let client = DropletInternalServiceClientWrapper::connect_lazy(&addr).unwrap();
 
         for i in 0..100u32 {
@@ -364,7 +382,8 @@ mod internal {
 
     #[tokio::test]
     async fn get() {
-        let (addr, _droplet) = start_droplet(&"[::1]:0".parse().unwrap()).await;
+        let addr = allocate_free_addr().await;
+        let _droplet = start_droplet_with_peers(&addr, &[]).await;
         let client = DropletInternalServiceClientWrapper::connect_lazy(&addr).unwrap();
 
         assert!(client.get(&0u32.to_be_bytes()).await.unwrap().is_none());
@@ -383,7 +402,8 @@ mod internal {
 
     #[tokio::test]
     async fn contains() {
-        let (addr, _droplet) = start_droplet(&"[::1]:0".parse().unwrap()).await;
+        let addr = allocate_free_addr().await;
+        let _droplet = start_droplet_with_peers(&addr, &[]).await;
         let client = DropletInternalServiceClientWrapper::connect_lazy(&addr).unwrap();
 
         assert!(!client.contains(&0u32.to_be_bytes()).await.unwrap());
@@ -399,7 +419,8 @@ mod internal {
 
     #[tokio::test]
     async fn keys() {
-        let (addr, _droplet) = start_droplet(&"[::1]:0".parse().unwrap()).await;
+        let addr = allocate_free_addr().await;
+        let _droplet = start_droplet_with_peers(&addr, &[]).await;
         let client = DropletInternalServiceClientWrapper::connect_lazy(&addr).unwrap();
 
         for i in 0..100u32 {
@@ -450,5 +471,16 @@ mod internal {
         };
 
         assert!(format!("{err}").contains("unsufficient size of the data evenlope"));
+    }
+
+    #[tokio::test]
+    async fn peers() {
+        let addr = allocate_free_addr().await;
+        let _droplet = start_droplet_with_peers(&addr, &[addr]).await;
+        // TODO: Droplet should have itself as a peer on startup without the need to populate its
+        // topology throught startup_peers
+        let client = DropletInternalServiceClientWrapper::connect_lazy(&addr).unwrap();
+
+        assert_eq!(client.peers().await.unwrap(), vec![addr]);
     }
 }

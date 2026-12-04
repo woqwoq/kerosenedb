@@ -8,9 +8,10 @@ use crate::{
             self, ContainsInternalRequest, ContainsInternalResponse, ContainsRequest,
             ContainsResponse, GetInternalRequest, GetInternalResponse, GetRequest, GetResponse,
             KeysInternalRequest, KeysInternalResponse, KeysRequest, KeysResponse, LengthRequest,
-            LengthResponse, PingInternalRequest, PingInternalResponse, PingRequest, PingResponse,
-            PutInternalRequest, PutInternalResponse, PutRequest, PutResponse, RemoveRequest,
-            RemoveResponse, RunningAddressRequest, RunningAddressResponse,
+            LengthResponse, PeersInternalRequest, PeersInternalResponse, PingInternalRequest,
+            PingInternalResponse, PingRequest, PingResponse, PutInternalRequest,
+            PutInternalResponse, PutRequest, PutResponse, RemoveRequest, RemoveResponse,
+            RunningAddressRequest, RunningAddressResponse,
         },
     },
     envelope::ClusterDataEnvelope,
@@ -148,6 +149,20 @@ where
         _: Request<PingInternalRequest>,
     ) -> Result<Response<PingInternalResponse>, Status> {
         Ok(Response::new(PingInternalResponse::default()))
+    }
+
+    async fn peers_internal(
+        &self,
+        _: Request<PeersInternalRequest>,
+    ) -> Result<Response<PeersInternalResponse>, Status> {
+        Ok(Response::new(PeersInternalResponse {
+            peers: self
+                .topology
+                .get_all_peer_addresses()
+                .iter()
+                .map(|k| k.to_string())
+                .collect(),
+        }))
     }
 
     async fn contains_internal(

@@ -71,7 +71,7 @@ service DropletInternalService {
   rpc GetInternal(GetInternalRequest) returns (GetInternalResponse) {}
   rpc PutInternal(PutInternalRequest) returns (PutInternalResponse) {}
   rpc PingInternal(PingInternalRequest) returns (PingInternalResponse) {}
-  rpc Peers(PeersRequest) returns (PeersResponse) {}
+  rpc PeersInternal(PeersInternalRequest) returns (PeersInternalResponse) {}
   rpc ContainsInternal(ContainsInternalRequest) returns (ContainsInternalResponse) {}
   rpc KeysInternal(KeysInternalRequest) returns (KeysInternalResponse) {}
 }
@@ -96,9 +96,9 @@ message PingInternalRequest {}
 message PingInternalResponse {}
 
 // Peers
-message PeersRequest {}
-message PeersResponse {
-  repeated string socket_address = 1;
+message PeersInternalRequest {}
+message PeersInternalResponse {
+  repeated string peers = 1;
 }
 
 // Contains
