@@ -476,11 +476,9 @@ mod internal {
     #[tokio::test]
     async fn peers() {
         let addr = allocate_free_addr().await;
-        let _droplet = start_droplet_with_peers(&addr, &[addr]).await;
-        // TODO: Droplet should have itself as a peer on startup without the need to populate its
-        // topology throught startup_peers
+        let _droplet = start_droplet_with_peers(&addr, &[]).await;
         let client = DropletInternalServiceClientWrapper::connect_lazy(&addr).unwrap();
 
-        assert_eq!(client.peers().await.unwrap(), vec![addr]);
+        assert_eq!(client.peers().await.unwrap(), vec![]);
     }
 }

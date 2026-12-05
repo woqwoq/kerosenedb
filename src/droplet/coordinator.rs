@@ -69,7 +69,9 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         let topology = Arc::new(DropletTopology::with_options(&options, running_address));
 
         for peer_addr in startup_peers {
-            topology.add_peer(peer_addr);
+            if peer_addr != running_address {
+                topology.add_peer(peer_addr);
+            }
         }
 
         Ok(Self {

@@ -214,14 +214,8 @@ mod test {
         ) -> Vec<DropletInternalServiceClientWrapper> {
             let mut clients = Vec::new();
 
-            for addr in cluster
-                .get_client()
-                .unwrap()
-                .running_addresses()
-                .await
-                .unwrap()
-            {
-                clients.push(DropletInternalServiceClientWrapper::connect_lazy(&addr).unwrap());
+            for addr in cluster.handles.keys() {
+                clients.push(DropletInternalServiceClientWrapper::connect_lazy(addr).unwrap());
             }
 
             clients
@@ -926,7 +920,9 @@ mod test {
             .unwrap();
 
             assert!(ic.contains(&1u32.to_be_bytes()).await.unwrap());
-            assert_eq!(cluster.running_addresses().await.unwrap().len(), 3);
+
+            // The selected Droplet only knows 2 others (2 + 1 (itself) = 3)
+            assert_eq!(cluster.running_addresses().await.unwrap().len() + 1, 3);
         }
     }
 }

@@ -47,13 +47,16 @@ impl DropletTopology {
         options: &ClusterOptions<DB>,
         addr: &SocketAddr,
     ) -> Self {
+        let mut inner = DropletTopologyInner::new(options.vnodes_per_shard);
+        inner.ring.add_node(*addr);
+
         Self {
             n_replicas: options.quorum.n_replicas,
             startup_grace_pings: options.heartbeat.startup_grace_pings,
             max_pings_before_evict: options.heartbeat.max_pings_before_evict,
 
             own_address: *addr,
-            inner: RwLock::new(DropletTopologyInner::new(options.vnodes_per_shard)),
+            inner: RwLock::new(inner),
         }
     }
 
@@ -71,6 +74,8 @@ impl DropletTopology {
 
     pub fn add_peer(&self, addr: &SocketAddr) {
         let mut inner = self.inner.write().unwrap();
+
+        // TODO: Handle the panic during collision
         inner.ring.add_node(*addr);
         inner
             .peers
