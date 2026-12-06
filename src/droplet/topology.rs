@@ -130,7 +130,7 @@ impl DropletTopology {
 
     pub fn len(&self) -> usize {
         let inner = self.inner.read().unwrap();
-        inner.ring.len().min(inner.peers.len())
+        inner.ring.len()
     }
 
     pub fn is_empty(&self) -> bool {
