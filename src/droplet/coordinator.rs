@@ -109,33 +109,31 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
             }
 
             for addr in self.topology.get_all_peer_addresses() {
-                if addr != self.topology.own_address {
-                    // TODO: Think through what happens here
-                    let Some(client) = self.topology.get_peer(&addr).map(|p| p.client) else {
-                        continue;
-                    };
+                // TODO: Think through what happens here
+                let Some(client) = self.topology.get_peer(&addr).map(|p| p.client) else {
+                    continue;
+                };
 
-                    let ping_ok = client.ping().await.is_ok();
-                    emit_heartbeat_log(&self.topology.own_address, &addr, ping_ok);
+                let ping_ok = client.ping().await.is_ok();
+                emit_heartbeat_log(&self.topology.own_address, &addr, ping_ok);
 
-                    match self.options.heartbeat.fail_action {
-                        HeartbeatFailAction::Suspect => {
-                            // TODO: Make this operation atomic (move the internal locks to be
-                            // managed by the Droplet)
-                            if let Some(state) = self.topology.update_peer_state(&addr, ping_ok)
-                                && matches!(state, PeerState::Dead)
-                            {
-                                self.topology.evict_peer(&addr);
-                            }
+                match self.options.heartbeat.fail_action {
+                    HeartbeatFailAction::Suspect => {
+                        // TODO: Make this operation atomic (move the internal locks to be
+                        // managed by the Droplet)
+                        if let Some(state) = self.topology.update_peer_state(&addr, ping_ok)
+                            && matches!(state, PeerState::Dead)
+                        {
+                            self.topology.evict_peer(&addr);
                         }
-                        HeartbeatFailAction::Failfast => {
-                            if !ping_ok {
-                                let _ = tx.send(());
-                                break 'heartbeat;
-                            }
-                        }
-                        HeartbeatFailAction::Ignore => {}
                     }
+                    HeartbeatFailAction::Failfast => {
+                        if !ping_ok {
+                            let _ = tx.send(());
+                            break 'heartbeat;
+                        }
+                    }
+                    HeartbeatFailAction::Ignore => {}
                 }
             }
         }
@@ -300,35 +298,48 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         Ok(self.get_coordinated(k).await?.is_some())
     }
 
-    pub async fn keys_coordinated(&self) -> Result<Vec<Box<[u8]>>, DropletError> {
-        let mut keys: HashMap<Vec<u8>, RpcClusterDataEnvelopeHeader> = HashMap::new();
-        // TODO: Have a separate branch for a local read using self.db.get() + manual translate into
-        // ClusterDataEnvelopeHeader
-        let clients = self.topology.get_all_peer_clients();
-
-        for client in clients {
-            match client.keys().await {
-                Ok(key_entries) => {
-                    for key in key_entries {
-                        match keys.get(&key.key) {
-                            Some(existing) => {
-                                let other_header = key.header()?;
-                                if existing.timestamp < other_header.timestamp {
-                                    keys.insert(key.key.clone(), other_header);
-                                }
-                            }
-                            None => {
-                                keys.insert(key.key.clone(), key.header()?);
-                            }
-                        };
+    pub fn get_latest_keys(
+        latest_keys: &mut HashMap<Vec<u8>, RpcClusterDataEnvelopeHeader>,
+        key_entries: Vec<KeyEntry>,
+    ) -> Result<(), DropletError> {
+        for key in key_entries {
+            match latest_keys.get(&key.key) {
+                Some(existing) => {
+                    let other_header = key.header()?;
+                    if existing.timestamp < other_header.timestamp {
+                        latest_keys.insert(key.key.clone(), other_header);
                     }
                 }
-                Err(s) => return Err(DropletError::PeerError(s)), // We can't return an inconsistent data here or
-                                                                  // recover from this failure, so we treat it fatal
+                None => {
+                    latest_keys.insert(key.key.clone(), key.header()?);
+                }
+            };
+        }
+        Ok(())
+    }
+
+    pub async fn keys_coordinated(&self) -> Result<Vec<Box<[u8]>>, DropletError> {
+        let mut latest_keys: HashMap<Vec<u8>, RpcClusterDataEnvelopeHeader> = HashMap::new();
+
+        // Handle Droplet's own local keys
+        match self.keys_internal() {
+            Ok(key_entries) => Self::get_latest_keys(&mut latest_keys, key_entries)?,
+            Err(e) => return Err(e), // We can't return an inconsistent data here or
+                                     // recover from this failure, so we treat it fatal
+        };
+
+        // Handle Peers' keys
+        for client in self.topology.get_all_peer_clients() {
+            match client.keys().await {
+                Ok(key_entries) => Self::get_latest_keys(&mut latest_keys, key_entries)?,
+                Err(e) => {
+                    return Err(DropletError::PeerError(e));
+                } // We can't return an inconsistent data here or
+                  // recover from this failure, so we treat it fatal
             }
         }
 
-        Ok(keys
+        Ok(latest_keys
             .into_iter()
             .filter(|(_, header)| !header.is_tombstone)
             .map(|(k, _)| k.into_boxed_slice())
@@ -342,6 +353,17 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         newest: &ClusterDataEnvelope,
     ) -> Result<(), DropletError> {
         for db_to_patch in dbs_to_patch {
+            // TODO: Add an option to enforce consistency with read patch
+            // Handle local patch
+            if db_to_patch == &self.topology.own_address {
+                let _ = self
+                    .db
+                    .put(k, &newest.encode())
+                    .map_err(|e| DropletError::ReadPatchError(Status::internal(format!("{e}"))));
+                continue;
+            }
+
+            // Patch peers
             let Some(peer) = self.topology.get_peer(db_to_patch).map(|p| p.client) else {
                 continue;
             };

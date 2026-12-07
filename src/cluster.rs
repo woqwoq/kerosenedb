@@ -194,7 +194,7 @@ impl LocalCluster {
 mod test {
     mod distributed_cluster {
 
-        use std::{error::Error, time::Duration};
+        use std::{error::Error, net::SocketAddr, time::Duration};
 
         use bitcask::{BitcaskInstance, options::BitcaskOptions};
 
@@ -247,14 +247,9 @@ mod test {
             key: &[u8],
         ) -> Vec<DropletHandle> {
             let mut relevant_droplets = Vec::new();
-            for addr in cluster
-                .get_client()
-                .unwrap()
-                .running_addresses() // Can directly read running
-                // addresses from client/droplet hashmap, but use API because customers will too
-                .await
-                .unwrap()
-            {
+            let addrs = cluster.handles.keys().cloned().collect::<Vec<SocketAddr>>();
+
+            for addr in addrs {
                 if DropletInternalServiceClientWrapper::connect_lazy(&addr)
                     .unwrap()
                     .contains(key)
@@ -420,7 +415,7 @@ mod test {
                 }
             }
 
-            // Completely remove the entry from the second droplet so that engine returns None
+            // Completely remove the entry from the first droplet so that engine returns None
             let mut mod_iter = relevant_droplets.iter();
             assert!(
                 mod_iter
@@ -431,7 +426,7 @@ mod test {
                     .is_ok()
             );
 
-            // Put a fresher entry into first droplet
+            // Put a fresher entry into second droplet
             assert!(
                 mod_iter
                     .next()
@@ -453,7 +448,7 @@ mod test {
             assert_eq!(&*cluster.get(b"1").await.unwrap().unwrap(), b"2");
 
             // Cluster-wide read will trigger repair of droplets 2 and 3, so we expect all replicas
-            // to be 1:2 consistent
+            // to have 1:2 consistently
             for droplet in relevant_droplets.iter() {
                 assert_eq!(
                     &*ClusterDataEnvelope::decode(&droplet.get(b"1").await.unwrap().unwrap())
@@ -534,9 +529,10 @@ mod test {
 
             assert!(cluster.running_addresses().await.is_ok());
 
-            // We should get an address per node requested
+            // We should get an address per node requested, excluding the node, whose client we are
+            // using.
             let addrs = cluster.running_addresses().await.unwrap();
-            assert_eq!(addrs.len(), options.sharding_factor);
+            assert_eq!(addrs.len(), options.sharding_factor - 1);
 
             // Make sure we can bind a client to the address and survive ping
             for addr in addrs {
