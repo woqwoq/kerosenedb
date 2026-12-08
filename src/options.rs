@@ -45,7 +45,6 @@ impl<DB: KeyValueDatabase> Clone for ClusterOptions<DB> {
 }
 
 impl<DB: KeyValueDatabase> ClusterOptions<DB> {
-    // TODO: Node parameter validation is handled by the engine
     pub fn validate(&self) -> Result<(), InvalidOptionError> {
         if self.sharding_factor == 0 {
             return Err(InvalidOptionError::NonZeroField(String::from(

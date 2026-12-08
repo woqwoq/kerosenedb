@@ -75,7 +75,10 @@ impl DropletTopology {
     pub fn add_peer(&self, addr: &SocketAddr) {
         let mut inner = self.inner.write().unwrap();
 
-        // TODO: Handle the panic during collision
+        if inner.ring.contains(addr) {
+            return;
+        }
+
         inner.ring.add_node(*addr);
         inner
             .peers

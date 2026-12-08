@@ -53,6 +53,7 @@ impl<T: Hash + Clone + PartialEq> HashRing<T> {
             hasher: BuildHasherDefault::new(),
         }
     }
+
     pub fn add_node(&mut self, value: T) {
         for i in 0..self.vnodes {
             let key = self.hasher.hash_one((&value, i));
@@ -64,12 +65,6 @@ impl<T: Hash + Clone + PartialEq> HashRing<T> {
             {
                 Err(pos) | Ok(pos) => pos,
             };
-
-            if let Some(node) = self.ring.get(pos)
-                && node.key == new_node.key
-            {
-                panic!("collision when adding new node");
-            }
 
             self.ring.insert(pos, new_node);
         }

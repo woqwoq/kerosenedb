@@ -212,7 +212,6 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         // n clockwise-next replicas according to quorum
         let db_addrs = self.topology.get_shards_for_key(k)?;
 
-        // TODO: add proper handling for a node that failed
         let mut failures: Vec<Status> = Vec::new();
 
         type ShardRetrievedData = (SocketAddr, Option<Box<[u8]>>);

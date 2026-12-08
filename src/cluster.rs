@@ -221,7 +221,6 @@ mod test {
             clients
         }
 
-        // TODO: Clean up the rest of unit tests with these
         async fn put_assert_ok(cluster: &LocalCluster, start: usize, end: usize) {
             for i in (start as u32)..(end as u32) {
                 assert!(
