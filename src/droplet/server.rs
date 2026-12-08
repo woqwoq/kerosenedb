@@ -11,7 +11,7 @@ use crate::{
             LengthResponse, PeersInternalRequest, PeersInternalResponse, PingInternalRequest,
             PingInternalResponse, PingRequest, PingResponse, PutInternalRequest,
             PutInternalResponse, PutRequest, PutResponse, RemoveRequest, RemoveResponse,
-            RunningAddressRequest, RunningAddressResponse,
+            TopologyRequest, TopologyResponse,
         },
     },
     envelope::ClusterDataEnvelope,
@@ -66,18 +66,14 @@ where
         Ok(Response::new(PingResponse::default()))
     }
 
-    async fn running_address(
+    async fn topology(
         &self,
-        _: Request<RunningAddressRequest>,
-    ) -> Result<Response<RunningAddressResponse>, Status> {
-        Ok(Response::new(RunningAddressResponse {
-            socket_address: self
-                .topology
-                .get_all_peer_addresses()
-                .iter()
-                .map(|k| k.to_string())
-                .collect(),
-        }))
+        _: Request<TopologyRequest>,
+    ) -> Result<Response<TopologyResponse>, Status> {
+        match self.topology_coordinated().await {
+            Ok(topology) => Ok(Response::new(TopologyResponse { topology })),
+            Err(e) => Err(Status::internal(format!("{e}"))),
+        }
     }
 
     async fn contains(
@@ -158,7 +154,7 @@ where
         Ok(Response::new(PeersInternalResponse {
             peers: self
                 .topology
-                .get_all_peer_addresses()
+                .peer_addresses()
                 .iter()
                 .map(|k| k.to_string())
                 .collect(),

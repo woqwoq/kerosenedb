@@ -1,4 +1,7 @@
-use std::net::SocketAddr;
+use std::{
+    collections::HashMap,
+    net::{AddrParseError, SocketAddr},
+};
 
 use tonic::{
     Request, Status,
@@ -6,12 +9,16 @@ use tonic::{
 };
 
 use crate::{
-    droplet::transport_types::{
-        ContainsInternalRequest, ContainsRequest, GetInternalRequest, GetRequest,
-        KeysInternalRequest, KeysRequest, LengthRequest, PeersInternalRequest, PingInternalRequest,
-        PingRequest, PutInternalRequest, PutRequest, RemoveRequest, RunningAddressRequest,
-        droplet_internal_service_client::DropletInternalServiceClient,
-        droplet_service_client::DropletServiceClient, keys_internal_response::KeyEntry,
+    droplet::{
+        topology::{ClusterTopology, ClusterTopologyView},
+        transport_types::{
+            ContainsInternalRequest, ContainsRequest, GetInternalRequest, GetRequest,
+            KeysInternalRequest, KeysRequest, LengthRequest, PeersInternalRequest,
+            PingInternalRequest, PingRequest, PutInternalRequest, PutRequest, RemoveRequest,
+            TopologyRequest, TopologyResponse,
+            droplet_internal_service_client::DropletInternalServiceClient,
+            droplet_service_client::DropletServiceClient, keys_internal_response::KeyEntry,
+        },
     },
     error::NetworkError,
 };
@@ -159,8 +166,8 @@ impl DropletServiceClientWrapper {
         Request::new(PingRequest::default())
     }
 
-    fn build_running_address_request() -> Request<RunningAddressRequest> {
-        Request::new(RunningAddressRequest::default())
+    fn build_topology_request() -> Request<TopologyRequest> {
+        Request::new(TopologyRequest::default())
     }
 
     fn build_contains_request(key: &[u8]) -> Request<ContainsRequest> {
@@ -207,24 +214,30 @@ impl DropletServiceClientWrapper {
             .map(|_| ())
     }
 
-    pub async fn running_addresses(&self) -> Result<Vec<SocketAddr>, Status> {
+    fn process_topology(response: TopologyResponse) -> ClusterTopology {
+        let mut topology: HashMap<SocketAddr, Vec<SocketAddr>> = HashMap::new();
+        for (droplet_addr, view) in response.topology {
+            // TODO: Think through what happens when we receive gibberish - we can't just ignore that
+            if let Ok(droplet_addr) = droplet_addr.parse::<SocketAddr>()
+                && let Ok(view) = view
+                    .peers
+                    .iter()
+                    .map(|addr| addr.parse::<SocketAddr>())
+                    .collect::<Result<ClusterTopologyView, AddrParseError>>()
+            {
+                topology.insert(droplet_addr, view);
+            }
+        }
+
+        ClusterTopology::from(topology)
+    }
+
+    pub async fn topology(&self) -> Result<ClusterTopology, Status> {
         self.inner
             .clone()
-            .running_address(Self::build_running_address_request())
+            .topology(Self::build_topology_request())
             .await
-            .map(|response| {
-                response
-                    .into_inner()
-                    .socket_address
-                    .iter()
-                    .map(|addr_str| {
-                        addr_str
-                            .parse()
-                            .map_err(|e| Status::internal(format!("{e}")))
-                    })
-                    .collect()
-            })
-            .and_then(|e| e)
+            .map(|response| Self::process_topology(response.into_inner()))
     }
 
     pub async fn contains(&self, key: &[u8]) -> Result<bool, Status> {

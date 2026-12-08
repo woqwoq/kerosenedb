@@ -9,7 +9,9 @@ use tokio::{sync::watch::Sender, task::JoinHandle};
 use tonic::transport::Channel;
 
 use crate::{
-    droplet::{client::DropletServiceClientWrapper, coordinator::Droplet},
+    droplet::{
+        client::DropletServiceClientWrapper, coordinator::Droplet, topology::ClusterTopology,
+    },
     error::{ClusterError, DropletError, NetworkError},
     options::ClusterOptions,
 };
@@ -161,9 +163,9 @@ impl LocalCluster {
         Err(errs)
     }
 
-    pub async fn running_addresses(&self) -> Result<Vec<SocketAddr>, ClusterError> {
+    pub async fn topology(&self) -> Result<ClusterTopology, ClusterError> {
         self.get_client()?
-            .running_addresses()
+            .topology()
             .await
             .map_err(|e| ClusterError::DropletError(DropletError::PeerError(e)))
     }
@@ -521,20 +523,25 @@ mod test {
         }
 
         #[tokio::test]
-        async fn running_addresses() {
+        async fn topology() {
             let dir = tempfile::tempdir().unwrap();
             let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
             let cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
 
-            assert!(cluster.running_addresses().await.is_ok());
+            assert!(cluster.topology().await.is_ok());
 
             // We should get an address per node requested, excluding the node, whose client we are
             // using.
-            let addrs = cluster.running_addresses().await.unwrap();
-            assert_eq!(addrs.len(), options.sharding_factor - 1);
+            let topology = cluster.topology().await.unwrap();
+            assert_eq!(topology.into_inner().len(), options.sharding_factor);
+
+            // Verify all Droplets are aware of every other
+            for (_, view) in topology.into_inner() {
+                assert_eq!(view.len(), options.sharding_factor - 1);
+            }
 
             // Make sure we can bind a client to the address and survive ping
-            for addr in addrs {
+            for addr in topology.union_set() {
                 assert!(
                     DropletInternalServiceClientWrapper::connect_lazy(&addr)
                         .unwrap()
@@ -916,8 +923,7 @@ mod test {
 
             assert!(ic.contains(&1u32.to_be_bytes()).await.unwrap());
 
-            // The selected Droplet only knows 2 others (2 + 1 (itself) = 3)
-            assert_eq!(cluster.running_addresses().await.unwrap().len() + 1, 3);
+            assert_eq!(cluster.topology().await.unwrap().into_inner().len(), 3);
         }
     }
 }

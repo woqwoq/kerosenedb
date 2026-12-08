@@ -21,6 +21,7 @@ use crate::{
             droplet_internal_service_server::DropletInternalServiceServer,
             droplet_service_server::DropletServiceServer,
             keys_internal_response::{KeyEntry, key_entry::RpcClusterDataEnvelopeHeader},
+            topology_response::TopologyView,
         },
     },
     envelope::{ClusterDataEnvelope, ClusterDataEnvelopeHeader},
@@ -108,7 +109,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
                 break;
             }
 
-            for addr in self.topology.get_all_peer_addresses() {
+            for addr in self.topology.peer_addresses() {
                 // TODO: Think through what happens here
                 let Some(client) = self.topology.get_peer(&addr).map(|p| p.client) else {
                     continue;
@@ -328,7 +329,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         };
 
         // Handle Peers' keys
-        for client in self.topology.get_all_peer_clients() {
+        for client in self.topology.peer_clients() {
             match client.keys().await {
                 Ok(key_entries) => Self::get_latest_keys(&mut latest_keys, key_entries)?,
                 Err(e) => {
@@ -393,5 +394,41 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         }
 
         Ok(keys)
+    }
+
+    pub async fn topology_coordinated(
+        &self,
+    ) -> Result<HashMap<String, TopologyView>, DropletError> {
+        let mut topology: HashMap<String, TopologyView> = HashMap::new();
+
+        // Get Own Topology View
+        topology.insert(
+            self.topology.own_address.to_string(),
+            TopologyView {
+                peers: self
+                    .topology
+                    .peer_addresses()
+                    .iter()
+                    .map(|addr| addr.to_string())
+                    .collect(),
+            },
+        );
+
+        // Poll Peers for their Views
+        for (peer_addr, peer) in self.topology.get_peers() {
+            // TODO: Handle a case when a peer doesn't respond to Internal::Peers() RPC.
+            let peers = peer
+                .client
+                .peers()
+                .await
+                .map_err(DropletError::PeerError)?
+                .iter()
+                .map(|addr| addr.to_string())
+                .collect();
+
+            topology.insert(peer_addr.to_string(), TopologyView { peers });
+        }
+
+        Ok(topology)
     }
 }
