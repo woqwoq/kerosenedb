@@ -9,7 +9,7 @@ service DropletService {
   rpc Remove(RemoveRequest) returns (RemoveResponse) {}
   rpc Ping(PingRequest) returns (PingResponse) {}
   // TODO: Rename this to Topology. Perform scatter-gather and return every node's view of the topology.
-  rpc RunningAddress(RunningAddressRequest) returns (RunningAddressResponse) {}
+  rpc Topology(TopologyRequest) returns (TopologyResponse) {}
   rpc Contains(ContainsRequest) returns (ContainsResponse) {}
   rpc Length(LengthRequest) returns (LengthResponse) {}
   rpc Keys(KeysRequest) returns (KeysResponse) {}
@@ -40,10 +40,14 @@ message RemoveResponse {}
 message PingRequest {}
 message PingResponse {}
 
-// RunningAddress
-message RunningAddressRequest {}
-message RunningAddressResponse {
-  repeated string socket_address = 1;
+// Topology
+message TopologyRequest {}
+message TopologyResponse {
+  message TopologyView {
+    repeated string peers = 1;
+  }
+
+  map<string, TopologyView> topology = 1;
 }
 
 // Contains
@@ -67,6 +71,11 @@ message KeysResponse {
 }
 
 // Internal Service
+// Used for internal Droplet communications triggered by the coordinator.
+// The operations are addressed only to a single Droplet, they will never be spread to others or coordinated other way.
+//
+// Get/Put Write/Read RAW Bytes from the engine without any envelopes.
+// Contains/Keys directly poll target Droplet's Index.
 service DropletInternalService {
   rpc GetInternal(GetInternalRequest) returns (GetInternalResponse) {}
   rpc PutInternal(PutInternalRequest) returns (PutInternalResponse) {}

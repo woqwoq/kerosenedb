@@ -1,4 +1,8 @@
-use std::{collections::HashMap, net::SocketAddr, sync::RwLock};
+use std::{
+    collections::{HashMap, HashSet},
+    net::SocketAddr,
+    sync::RwLock,
+};
 
 use bitcask::KeyValueDatabase;
 use tonic::transport::Channel;
@@ -10,6 +14,36 @@ use crate::{
     ring::HashRing,
 };
 
+pub type ClusterTopologyView = Vec<SocketAddr>;
+pub struct ClusterTopology {
+    pub inner: HashMap<SocketAddr, ClusterTopologyView>,
+}
+
+impl ClusterTopology {
+    pub fn into_inner(&self) -> HashMap<SocketAddr, ClusterTopologyView> {
+        self.inner.clone()
+    }
+
+    pub fn union_set(&self) -> HashSet<SocketAddr> {
+        let mut union_set = HashSet::new();
+        for (src, view) in self.inner.iter() {
+            union_set.insert(*src);
+            view.iter().for_each(|peer| {
+                union_set.insert(*peer);
+            });
+        }
+
+        union_set
+    }
+}
+
+impl From<HashMap<SocketAddr, ClusterTopologyView>> for ClusterTopology {
+    fn from(value: HashMap<SocketAddr, ClusterTopologyView>) -> Self {
+        Self { inner: value }
+    }
+}
+
+// Internal Topology used by every Droplet
 pub struct DropletTopology<C = Channel> {
     pub n_replicas: usize,
     pub startup_grace_pings: usize,
@@ -100,11 +134,15 @@ impl DropletTopology {
         None
     }
 
-    pub fn get_all_peer_addresses(&self) -> Vec<SocketAddr> {
+    pub fn get_peers(&self) -> HashMap<SocketAddr, DropletPeer> {
+        self.inner.read().unwrap().peers.clone()
+    }
+
+    pub fn peer_addresses(&self) -> Vec<SocketAddr> {
         self.inner.read().unwrap().peers.keys().cloned().collect()
     }
 
-    pub fn get_all_peer_clients(&self) -> Vec<DropletInternalServiceClientWrapper> {
+    pub fn peer_clients(&self) -> Vec<DropletInternalServiceClientWrapper> {
         self.inner
             .read()
             .unwrap()
@@ -371,11 +409,11 @@ mod droplet_topology {
         }
         assert_eq!(topology.len(), 3);
 
-        for client in topology.get_all_peer_clients() {
+        for client in topology.peer_clients() {
             assert!(client.ping().await.is_ok());
         }
 
-        for addr in topology.get_all_peer_addresses() {
+        for addr in topology.peer_addresses() {
             assert!(
                 topology
                     .get_peer(&addr)
@@ -387,7 +425,7 @@ mod droplet_topology {
             );
         }
 
-        for (i, addr) in topology.get_all_peer_addresses().iter().enumerate() {
+        for (i, addr) in topology.peer_addresses().iter().enumerate() {
             topology.evict_peer(addr);
             assert_eq!(topology.len(), 3 - (i + 1));
         }
@@ -401,7 +439,7 @@ mod droplet_topology {
         topology.add_peer(&"[::1]:50052".parse().unwrap());
         topology.add_peer(&"[::1]:50053".parse().unwrap());
 
-        for addr in topology.get_all_peer_addresses() {
+        for addr in topology.peer_addresses() {
             assert!(matches!(
                 topology.get_peer(&addr).unwrap().state,
                 crate::droplet::topology::PeerState::StartupGrace(1)
