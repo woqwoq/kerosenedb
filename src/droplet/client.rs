@@ -215,7 +215,15 @@ impl DropletServiceClientWrapper {
     }
 
     fn process_topology(response: TopologyResponse) -> ClusterTopology {
-        let mut topology: HashMap<SocketAddr, Vec<SocketAddr>> = HashMap::new();
+        let mut topology: ClusterTopology = HashMap::new();
+
+        // Handle failures
+        for (failed_droplet_addr, err) in response.failures {
+            if let Ok(failed_droplet_addr) = failed_droplet_addr.parse() {
+                topology.insert(failed_droplet_addr, Err(Status::internal(err)));
+            }
+        }
+
         for (droplet_addr, view) in response.topology {
             // TODO: Think through what happens when we receive gibberish - we can't just ignore that
             if let Ok(droplet_addr) = droplet_addr.parse::<SocketAddr>()
@@ -225,11 +233,11 @@ impl DropletServiceClientWrapper {
                     .map(|addr| addr.parse::<SocketAddr>())
                     .collect::<Result<ClusterTopologyView, AddrParseError>>()
             {
-                topology.insert(droplet_addr, view);
+                topology.insert(droplet_addr, Ok(view));
             }
         }
 
-        ClusterTopology::from(topology)
+        topology
     }
 
     pub async fn topology(&self) -> Result<ClusterTopology, Status> {

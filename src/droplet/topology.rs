@@ -1,7 +1,7 @@
 use std::{collections::HashMap, net::SocketAddr, sync::RwLock};
 
 use bitcask::KeyValueDatabase;
-use tonic::transport::Channel;
+use tonic::{Status, transport::Channel};
 
 use crate::{
     droplet::client::DropletInternalServiceClientWrapper,
@@ -11,7 +11,7 @@ use crate::{
 };
 
 pub type ClusterTopologyView = Vec<SocketAddr>;
-pub type ClusterTopology = HashMap<SocketAddr, ClusterTopologyView>;
+pub type ClusterTopology = HashMap<SocketAddr, Result<ClusterTopologyView, Status>>;
 
 // Internal Topology used by every Droplet
 pub struct DropletTopology<C = Channel> {

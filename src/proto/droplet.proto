@@ -8,7 +8,6 @@ service DropletService {
   rpc Put(PutRequest) returns (PutResponse) {}
   rpc Remove(RemoveRequest) returns (RemoveResponse) {}
   rpc Ping(PingRequest) returns (PingResponse) {}
-  // TODO: Rename this to Topology. Perform scatter-gather and return every node's view of the topology.
   rpc Topology(TopologyRequest) returns (TopologyResponse) {}
   rpc Contains(ContainsRequest) returns (ContainsResponse) {}
   rpc Length(LengthRequest) returns (LengthResponse) {}
@@ -48,6 +47,7 @@ message TopologyResponse {
   }
 
   map<string, TopologyView> topology = 1;
+  map<string, string> failures = 2;
 }
 
 // Contains

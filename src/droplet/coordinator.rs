@@ -398,8 +398,9 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
 
     pub async fn topology_coordinated(
         &self,
-    ) -> Result<HashMap<String, TopologyView>, DropletError> {
+    ) -> Result<(HashMap<String, TopologyView>, HashMap<String, String>), DropletError> {
         let mut topology: HashMap<String, TopologyView> = HashMap::new();
+        let mut failures: HashMap<String, String> = HashMap::new();
 
         // Get Own Topology View
         topology.insert(
@@ -416,19 +417,22 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
 
         // Poll Peers for their Views
         for (peer_addr, peer) in self.topology.get_peers() {
-            // TODO: Handle a case when a peer doesn't respond to Internal::Peers() RPC.
-            let peers = peer
-                .client
-                .peers()
-                .await
-                .map_err(DropletError::PeerError)?
-                .iter()
-                .map(|addr| addr.to_string())
-                .collect();
-
-            topology.insert(peer_addr.to_string(), TopologyView { peers });
+            match peer.client.peers().await {
+                Ok(peers) => {
+                    topology.insert(
+                        peer_addr.to_string(),
+                        TopologyView {
+                            peers: peers.iter().map(|addr| addr.to_string()).collect(),
+                        },
+                    );
+                }
+                Err(e) => {
+                    failures.insert(peer_addr.to_string(), String::from(e.message()));
+                    continue;
+                }
+            };
         }
 
-        Ok(topology)
+        Ok((topology, failures))
     }
 }

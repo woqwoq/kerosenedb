@@ -71,7 +71,7 @@ where
         _: Request<TopologyRequest>,
     ) -> Result<Response<TopologyResponse>, Status> {
         match self.topology_coordinated().await {
-            Ok(topology) => Ok(Response::new(TopologyResponse { topology })),
+            Ok((topology, failures)) => Ok(Response::new(TopologyResponse { topology, failures })),
             Err(e) => Err(Status::internal(format!("{e}"))),
         }
     }

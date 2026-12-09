@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     net::{SocketAddr, TcpListener},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use bitcask::db::KeyValueDatabase;
@@ -20,7 +20,6 @@ pub const SHARD_SUBDIR_FORMAT: &str = "shard_";
 pub const DEFAULT_SHARD_FACTOR: usize = 3;
 
 pub struct LocalCluster<C = Channel> {
-    dir: PathBuf, // When we dynamically add a node we want to know where to start it up
     handles: HashMap<SocketAddr, DropletHandle>, // Handles to background jobs serving the Droplets
     clients: HashMap<SocketAddr, DropletServiceClientWrapper<C>>, // Customer-facing clients for every Droplet node
 }
@@ -111,11 +110,7 @@ impl LocalCluster {
             );
         }
 
-        Ok(Self {
-            dir: dir.to_path_buf(),
-            handles,
-            clients,
-        })
+        Ok(Self { handles, clients })
     }
 
     fn get_client(&self) -> Result<&DropletServiceClientWrapper, ClusterError> {
@@ -270,9 +265,11 @@ mod test {
 
             for (src, view) in topology.iter() {
                 set.insert(*src);
-                view.iter().for_each(|addr| {
-                    set.insert(*addr);
-                });
+                if let Ok(view) = view {
+                    view.iter().for_each(|addr| {
+                        set.insert(*addr);
+                    });
+                }
             }
 
             set
@@ -539,7 +536,7 @@ mod test {
         async fn topology() {
             let dir = tempfile::tempdir().unwrap();
             let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
-            let cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
+            let mut cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
 
             assert!(cluster.topology().await.is_ok());
 
@@ -550,7 +547,7 @@ mod test {
 
             // Verify all Droplets are aware of every other
             for view in topology.values() {
-                assert_eq!(view.len(), options.sharding_factor - 1);
+                assert_eq!(view.clone().unwrap().len(), options.sharding_factor - 1);
             }
 
             // Make sure we can bind a client to the address and survive ping
@@ -563,6 +560,24 @@ mod test {
                         .is_ok()
                 );
             }
+
+            // Kill a node
+            let killed = cluster.handles.keys().cloned().next().unwrap();
+            cluster.handles.remove(&killed);
+            cluster.clients.remove(&killed);
+
+            // Topology should still be of 5 nodes, as no suspect model is enabled
+            let topology = cluster.topology().await.unwrap();
+            assert_eq!(topology.len(), options.sharding_factor);
+
+            // 1 node will have an Err topology as it didn't repond because it was killed
+            assert_eq!(
+                topology
+                    .iter()
+                    .filter(|(addr, t)| t.is_err() && addr == &&killed)
+                    .count(),
+                1
+            );
         }
 
         #[tokio::test]
