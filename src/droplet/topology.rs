@@ -1,8 +1,4 @@
-use std::{
-    collections::{HashMap, HashSet},
-    net::SocketAddr,
-    sync::RwLock,
-};
+use std::{collections::HashMap, net::SocketAddr, sync::RwLock};
 
 use bitcask::KeyValueDatabase;
 use tonic::transport::Channel;
@@ -15,33 +11,7 @@ use crate::{
 };
 
 pub type ClusterTopologyView = Vec<SocketAddr>;
-pub struct ClusterTopology {
-    pub inner: HashMap<SocketAddr, ClusterTopologyView>,
-}
-
-impl ClusterTopology {
-    pub fn into_inner(&self) -> HashMap<SocketAddr, ClusterTopologyView> {
-        self.inner.clone()
-    }
-
-    pub fn union_set(&self) -> HashSet<SocketAddr> {
-        let mut union_set = HashSet::new();
-        for (src, view) in self.inner.iter() {
-            union_set.insert(*src);
-            view.iter().for_each(|peer| {
-                union_set.insert(*peer);
-            });
-        }
-
-        union_set
-    }
-}
-
-impl From<HashMap<SocketAddr, ClusterTopologyView>> for ClusterTopology {
-    fn from(value: HashMap<SocketAddr, ClusterTopologyView>) -> Self {
-        Self { inner: value }
-    }
-}
+pub type ClusterTopology = HashMap<SocketAddr, ClusterTopologyView>;
 
 // Internal Topology used by every Droplet
 pub struct DropletTopology<C = Channel> {

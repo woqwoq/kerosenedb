@@ -196,13 +196,13 @@ impl LocalCluster {
 mod test {
     mod distributed_cluster {
 
-        use std::{error::Error, net::SocketAddr, time::Duration};
+        use std::{collections::HashSet, error::Error, net::SocketAddr, time::Duration};
 
         use bitcask::{BitcaskInstance, options::BitcaskOptions};
 
         use crate::{
             cluster::{DropletHandle, LocalCluster, SHARD_SUBDIR_FORMAT},
-            droplet::client::DropletInternalServiceClientWrapper,
+            droplet::{client::DropletInternalServiceClientWrapper, topology::ClusterTopology},
             envelope::{ClusterDataEnvelope, ClusterDataEnvelopeHeader},
             error::{ClusterError, DropletError},
             options::{
@@ -263,6 +263,19 @@ mod test {
             }
 
             relevant_droplets
+        }
+
+        fn topology_union_set(topology: &ClusterTopology) -> HashSet<SocketAddr> {
+            let mut set = HashSet::new();
+
+            for (src, view) in topology.iter() {
+                set.insert(*src);
+                view.iter().for_each(|addr| {
+                    set.insert(*addr);
+                });
+            }
+
+            set
         }
 
         #[tokio::test]
@@ -533,15 +546,15 @@ mod test {
             // We should get an address per node requested, excluding the node, whose client we are
             // using.
             let topology = cluster.topology().await.unwrap();
-            assert_eq!(topology.into_inner().len(), options.sharding_factor);
+            assert_eq!(topology.len(), options.sharding_factor);
 
             // Verify all Droplets are aware of every other
-            for (_, view) in topology.into_inner() {
+            for view in topology.values() {
                 assert_eq!(view.len(), options.sharding_factor - 1);
             }
 
             // Make sure we can bind a client to the address and survive ping
-            for addr in topology.union_set() {
+            for addr in topology_union_set(&topology) {
                 assert!(
                     DropletInternalServiceClientWrapper::connect_lazy(&addr)
                         .unwrap()
@@ -923,7 +936,7 @@ mod test {
 
             assert!(ic.contains(&1u32.to_be_bytes()).await.unwrap());
 
-            assert_eq!(cluster.topology().await.unwrap().into_inner().len(), 3);
+            assert_eq!(cluster.topology().await.unwrap().len(), 3);
         }
     }
 }
