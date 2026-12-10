@@ -415,20 +415,22 @@ mod droplet_topology {
                 crate::droplet::topology::PeerState::StartupGrace(1)
             ));
 
-            topology.update_peer_state(&addr, true);
-
             assert!(matches!(
-                topology.get_peer(&addr).unwrap().state,
-                crate::droplet::topology::PeerState::Ok
+                topology.update_peer_state(&addr, true),
+                Some(crate::droplet::topology::PeerState::Ok)
             ));
 
-            topology.update_peer_state(&addr, false);
-
             assert!(matches!(
-                topology.get_peer(&addr).unwrap().state,
-                crate::droplet::topology::PeerState::MissedPing(1)
+                topology.update_peer_state(&addr, false),
+                Some(crate::droplet::topology::PeerState::MissedPing(1))
             ));
         }
+
+        assert!(
+            topology
+                .update_peer_state(&"[::1]:50059".parse().unwrap(), false)
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -452,5 +454,16 @@ mod droplet_topology {
             topology.get_shards_for_key(&44u32.to_be_bytes()),
             Err(DropletError::EmptyCluster)
         ));
+    }
+
+    #[tokio::test]
+    async fn name() {
+        let topology =
+            DropletTopology::new(2, DEFAULT_VNODES_PER_SHARD, &"[::1]:50051".parse().unwrap());
+        topology.add_peer(&"[::1]:50051".parse().unwrap());
+        topology.add_peer(&"[::1]:50052".parse().unwrap());
+
+        assert!(topology.contains_peer(&"[::1]:50051".parse().unwrap()));
+        assert!(!topology.contains_peer(&"[::1]:50059".parse().unwrap()));
     }
 }

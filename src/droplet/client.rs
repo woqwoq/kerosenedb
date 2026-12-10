@@ -293,8 +293,8 @@ mod internal {
             client::{DropletInternalServiceClientWrapper, socket_addr_to_url},
             coordinator::Droplet,
             transport_types::{
-                ContainsInternalRequest, GetInternalRequest, PingInternalRequest,
-                PutInternalRequest,
+                ContainsInternalRequest, GetInternalRequest, KeysInternalRequest,
+                PeersInternalRequest, PingInternalRequest, PutInternalRequest,
             },
         },
         envelope::ClusterDataEnvelope,
@@ -378,6 +378,22 @@ mod internal {
                 key: b"hello world".to_vec()
             })
             .into_inner()
+        );
+    }
+
+    #[test]
+    fn build_peers_internal_request() {
+        assert_eq!(
+            DropletInternalServiceClientWrapper::build_peers_internal_request().into_inner(),
+            Request::new(PeersInternalRequest::default()).into_inner()
+        );
+    }
+
+    #[test]
+    fn build_keys_internal_request() {
+        assert_eq!(
+            DropletInternalServiceClientWrapper::build_keys_internal_request().into_inner(),
+            Request::new(KeysInternalRequest::default()).into_inner()
         );
     }
 
