@@ -81,16 +81,17 @@ message OptionsResponse {
   }
 
   message RpcClusterHeartbeat {
-    enum RpcHeartbeatFrequency {
-      RPC_HEARTBEAT_FREQUENCY_NEVER = 0;
-      RPC_HEARTBEAT_FREQUENCY_EVERY_DURATION = 1;
-      RPC_HEARTBEAT_FREQUENCY_RANDOM_MILLIS = 2;
+    enum RpcHeartbeatFrequencyType {
+      RPC_HEARTBEAT_FREQUENCY_TYPE_NEVER = 0;
+      RPC_HEARTBEAT_FREQUENCY_TYPE_EVERY_DURATION = 1;
+      RPC_HEARTBEAT_FREQUENCY_TYPE_RANDOM_MILLIS = 2;
     }
 
-    message RpcHeartbeatDuration {
-      optional uint64 frequency_every_nanos = 1;
-      optional uint64 frequency_random_millis_start = 2;
-      optional uint64 frequency_random_millis_end = 3;
+    message RpcHeartbeatFrequency {
+      RpcHeartbeatFrequencyType ftype = 1;
+      optional uint64 every_nanos = 2;
+      optional uint64 random_millis_start = 3;
+      optional uint64 random_millis_end = 4;
     }
 
     enum RpcHeartbeatFailAction {
@@ -100,7 +101,6 @@ message OptionsResponse {
     }
 
     RpcHeartbeatFrequency frequency = 1;
-    RpcHeartbeatDuration duration = 2;
     RpcHeartbeatFailAction fail_action = 3;
     uint32 startup_grace_pings = 4;
     uint32 max_pings_before_evict = 5;
