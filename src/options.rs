@@ -185,17 +185,6 @@ pub enum HeartbeatFrequency {
     },
 }
 
-impl Into<RpcHeartbeatFrequencyType> for i32 {
-    fn into(self) -> RpcHeartbeatFrequencyType {
-        match self {
-            0 => RpcHeartbeatFrequencyType::Never,
-            1 => RpcHeartbeatFrequencyType::EveryDuration,
-            2 => RpcHeartbeatFrequencyType::RandomMillis,
-            _ => RpcHeartbeatFrequencyType::Never,
-        }
-    }
-}
-
 impl Into<RpcHeartbeatFrequency> for HeartbeatFrequency {
     fn into(self) -> RpcHeartbeatFrequency {
         match self {
@@ -224,7 +213,7 @@ impl Into<RpcHeartbeatFrequency> for HeartbeatFrequency {
 
 impl Into<HeartbeatFrequency> for RpcHeartbeatFrequency {
     fn into(self) -> HeartbeatFrequency {
-        match self.ftype.into() {
+        match self.ftype.try_into().unwrap() {
             RpcHeartbeatFrequencyType::Never => HeartbeatFrequency::Never,
             RpcHeartbeatFrequencyType::EveryDuration => {
                 if let Some(duration) = self.every_nanos {
@@ -258,7 +247,7 @@ impl From<HeartbeatFrequency> for Duration {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum HeartbeatFailAction {
     #[default]
     Ignore = 0,
@@ -272,6 +261,16 @@ impl Into<HeartbeatFailAction> for RpcHeartbeatFailAction {
             RpcHeartbeatFailAction::Ignore => HeartbeatFailAction::Ignore,
             RpcHeartbeatFailAction::Failfast => HeartbeatFailAction::Failfast,
             RpcHeartbeatFailAction::Suspect => HeartbeatFailAction::Suspect,
+        }
+    }
+}
+
+impl Into<RpcHeartbeatFailAction> for HeartbeatFailAction {
+    fn into(self) -> RpcHeartbeatFailAction {
+        match self {
+            HeartbeatFailAction::Ignore => RpcHeartbeatFailAction::Ignore,
+            HeartbeatFailAction::Failfast => RpcHeartbeatFailAction::Failfast,
+            HeartbeatFailAction::Suspect => RpcHeartbeatFailAction::Suspect,
         }
     }
 }
@@ -425,9 +424,11 @@ mod rpc_options {
     use crate::{
         droplet::transport_types::options_response::{
             RpcClusterQuorum,
-            rpc_cluster_heartbeat::{RpcHeartbeatFrequency, RpcHeartbeatFrequencyType},
+            rpc_cluster_heartbeat::{
+                RpcHeartbeatFailAction, RpcHeartbeatFrequency, RpcHeartbeatFrequencyType,
+            },
         },
-        options::{ClusterQuorum, HeartbeatFrequency},
+        options::{ClusterQuorum, HeartbeatFailAction, HeartbeatFrequency},
     };
 
     #[test]
@@ -435,17 +436,22 @@ mod rpc_options {
         let q = ClusterQuorum::default();
         let rpc_q: RpcClusterQuorum = q.clone().into();
 
+        assert_eq!(rpc_q.n_replicas as usize, q.n_replicas);
+        assert_eq!(rpc_q.r_quorum as usize, q.r_quorum);
+        assert_eq!(rpc_q.w_quorum as usize, q.w_quorum);
+
         assert_eq!(q, rpc_q.into());
         assert_eq!(q, rpc_q.into());
     }
 
     #[test]
     fn heartbeat_frequency() {
+        // HeartbeatFrequency::Never
         let never = HeartbeatFrequency::Never;
         let rpc_never: RpcHeartbeatFrequency = never.clone().into();
 
         assert!(matches!(
-            rpc_never.ftype.into(),
+            rpc_never.ftype.try_into().unwrap(),
             RpcHeartbeatFrequencyType::Never
         ));
         assert!(rpc_never.every_nanos.is_none());
@@ -455,18 +461,50 @@ mod rpc_options {
         // Round-Trip
         assert_eq!(never, rpc_never.into());
 
+        // HeartbeatFrequency::EveryDuration
         let every = HeartbeatFrequency::EveryDuration(Duration::from_millis(44));
-        let rpc_every: RpcHeartbeatFrequency = never.clone().into();
+        let rpc_every: RpcHeartbeatFrequency = every.clone().into();
 
         assert!(matches!(
-            rpc_every.ftype.into(),
+            rpc_every.ftype.try_into().unwrap(),
             RpcHeartbeatFrequencyType::EveryDuration
         ));
-        assert!(matches!(rpc_every.every_nanos, Some(44000)));
+        println!("{:?}", rpc_every.every_nanos);
+        assert!(matches!(rpc_every.every_nanos, Some(44000000)));
         assert!(rpc_every.random_millis_start.is_none());
         assert!(rpc_every.random_millis_end.is_none());
 
         // Round-Trip
         assert_eq!(every, rpc_every.into());
+
+        // HeartbeatFrequency::RandomMillis
+        let random = HeartbeatFrequency::RandomMillis { start: 1, end: 44 };
+        let rpc_random: RpcHeartbeatFrequency = random.clone().into();
+
+        assert!(matches!(
+            rpc_random.ftype.try_into().unwrap(),
+            RpcHeartbeatFrequencyType::RandomMillis
+        ));
+        assert!(rpc_random.every_nanos.is_none());
+        assert!(matches!(rpc_random.random_millis_start, Some(1)));
+        assert!(matches!(rpc_random.random_millis_end, Some(44)));
+
+        // Round-Trip
+        assert_eq!(random, rpc_random.into());
+    }
+
+    #[test]
+    fn heartbeat_fail_action() {
+        let ignore = HeartbeatFailAction::Ignore;
+        let rpc_ignore: RpcHeartbeatFailAction = ignore.clone().into();
+        assert_eq!(ignore, rpc_ignore.into());
+
+        let failfast = HeartbeatFailAction::Failfast;
+        let rpc_failfast: RpcHeartbeatFailAction = failfast.clone().into();
+        assert_eq!(failfast, rpc_failfast.into());
+
+        let suspect = HeartbeatFailAction::Suspect;
+        let rpc_suspect: RpcHeartbeatFailAction = suspect.clone().into();
+        assert_eq!(suspect, rpc_suspect.into());
     }
 }

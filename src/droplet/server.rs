@@ -8,10 +8,10 @@ use crate::{
             self, ContainsInternalRequest, ContainsInternalResponse, ContainsRequest,
             ContainsResponse, GetInternalRequest, GetInternalResponse, GetRequest, GetResponse,
             KeysInternalRequest, KeysInternalResponse, KeysRequest, KeysResponse, LengthRequest,
-            LengthResponse, PeersInternalRequest, PeersInternalResponse, PingInternalRequest,
-            PingInternalResponse, PingRequest, PingResponse, PutInternalRequest,
-            PutInternalResponse, PutRequest, PutResponse, RemoveRequest, RemoveResponse,
-            TopologyRequest, TopologyResponse,
+            LengthResponse, OptionsRequest, OptionsResponse, PeersInternalRequest,
+            PeersInternalResponse, PingInternalRequest, PingInternalResponse, PingRequest,
+            PingResponse, PutInternalRequest, PutInternalResponse, PutRequest, PutResponse,
+            RemoveRequest, RemoveResponse, TopologyRequest, TopologyResponse,
         },
     },
     envelope::ClusterDataEnvelope,
@@ -104,6 +104,13 @@ where
             })),
             Err(e) => Err(Status::internal(format!("{e}"))),
         }
+    }
+
+    async fn options(
+        &self,
+        _: Request<OptionsRequest>,
+    ) -> Result<Response<OptionsResponse>, Status> {
+        todo!("wire conversion pending")
     }
 }
 
