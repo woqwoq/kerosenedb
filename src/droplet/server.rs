@@ -12,6 +12,7 @@ use crate::{
             PeersInternalResponse, PingInternalRequest, PingInternalResponse, PingRequest,
             PingResponse, PutInternalRequest, PutInternalResponse, PutRequest, PutResponse,
             RemoveRequest, RemoveResponse, TopologyRequest, TopologyResponse,
+            options_response::RpcClusterOptions,
         },
     },
     envelope::ClusterDataEnvelope,
@@ -110,7 +111,9 @@ where
         &self,
         _: Request<OptionsRequest>,
     ) -> Result<Response<OptionsResponse>, Status> {
-        todo!("ss")
+        Ok(Response::new(OptionsResponse {
+            options: Some(RpcClusterOptions::from(self.options.clone())),
+        }))
     }
 }
 

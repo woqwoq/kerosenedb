@@ -13,7 +13,7 @@ use crate::{
         topology::{ClusterTopology, ClusterTopologyView},
         transport_types::{
             ContainsInternalRequest, ContainsRequest, GetInternalRequest, GetRequest,
-            KeysInternalRequest, KeysRequest, LengthRequest, PeersInternalRequest,
+            KeysInternalRequest, KeysRequest, LengthRequest, OptionsRequest, PeersInternalRequest,
             PingInternalRequest, PingRequest, PutInternalRequest, PutRequest, RemoveRequest,
             TopologyRequest, TopologyResponse,
             droplet_internal_service_client::DropletInternalServiceClient,
@@ -180,6 +180,10 @@ impl DropletServiceClientWrapper {
 
     fn build_length_request() -> Request<LengthRequest> {
         Request::new(LengthRequest::default())
+    }
+
+    fn build_options_request() -> Request<OptionsRequest> {
+        Request::new(OptionsRequest::default())
     }
 
     pub async fn get(&self, key: &[u8]) -> Result<Option<Box<[u8]>>, Status> {

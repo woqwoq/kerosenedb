@@ -4,7 +4,7 @@ use crate::{
     droplet::transport_types::keys_internal_response::{
         KeyEntry, key_entry::RpcClusterDataEnvelopeHeader,
     },
-    error::ClusterDataEnvelopeError,
+    error::{ClusterDataEnvelopeError, RpcDecodeError},
 };
 
 const DATA_ENVELOPE_TOMBSTONE_FLAG_SIZE_BYTES: usize = 1;
@@ -21,7 +21,9 @@ impl KeyEntry {
     }
 
     pub fn header(&self) -> Result<RpcClusterDataEnvelopeHeader, ClusterDataEnvelopeError> {
-        self.header.ok_or(ClusterDataEnvelopeError::RpcDecodeError)
+        self.header.ok_or(ClusterDataEnvelopeError::RpcDecodeError(
+            RpcDecodeError::MissingField(String::from("header")),
+        ))
     }
 }
 

@@ -64,7 +64,7 @@ pub enum ClusterDataEnvelopeError {
     #[error("unsufficient size of the data evenlope")]
     UndersizedEnvelopeHeader,
     #[error("unexpected error while decoding an RPC payload")]
-    RpcDecodeError,
+    RpcDecodeError(#[from] RpcDecodeError),
 }
 
 #[derive(Error, Debug)]
@@ -77,4 +77,14 @@ pub enum InvalidOptionError {
     GreaterThanField(String, String),
     #[error("field {0} has to be less than {1}.")]
     LessThanField(String, String),
+}
+
+#[derive(Error, Debug)]
+pub enum RpcDecodeError {
+    #[error("received an empty field '{0}' when converting between internal and RPC wire")]
+    MissingField(String),
+    #[error(
+        "received an unexpected value '{0}' for field '{1}' when converting between internal and RPC wire"
+    )]
+    UnexpectedEnumValue(String, i32),
 }

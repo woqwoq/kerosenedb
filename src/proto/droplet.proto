@@ -113,6 +113,8 @@ message OptionsResponse {
     RpcClusterHeartbeat heartbeat = 4;
     map<string, string> node_options = 5;
   }
+
+  RpcClusterOptions options = 1;
 }
 
 // Internal Service

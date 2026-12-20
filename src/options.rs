@@ -12,7 +12,7 @@ use crate::{
             },
         },
     },
-    error::InvalidOptionError,
+    error::{InvalidOptionError, RpcDecodeError},
 };
 
 pub const DEFAULT_SHARDING_FACTOR: usize = 5;
@@ -280,17 +280,27 @@ pub struct ClusterHeartbeat {
     pub max_pings_before_evict: usize,
 }
 
-impl From<RpcClusterHeartbeat> for ClusterHeartbeat {
-    // TODO: Handle unwraps
-    fn from(value: RpcClusterHeartbeat) -> Self {
-        Self {
-            frequency: HeartbeatFrequency::from(value.rpc_heartbeat_frequency.unwrap()),
+impl TryFrom<RpcClusterHeartbeat> for ClusterHeartbeat {
+    type Error = RpcDecodeError;
+
+    fn try_from(value: RpcClusterHeartbeat) -> Result<Self, Self::Error> {
+        Ok(Self {
+            frequency: HeartbeatFrequency::from(
+                value
+                    .rpc_heartbeat_frequency
+                    .ok_or(RpcDecodeError::MissingField(String::from("frequency")))?,
+            ),
             fail_action: HeartbeatFailAction::from(
-                RpcHeartbeatFailAction::try_from(value.fail_action).unwrap(),
+                RpcHeartbeatFailAction::try_from(value.fail_action).map_err(|_| {
+                    RpcDecodeError::UnexpectedEnumValue(
+                        String::from("fail_action"),
+                        value.fail_action,
+                    )
+                })?,
             ),
             startup_grace_pings: value.startup_grace_pings as usize,
             max_pings_before_evict: value.max_pings_before_evict as usize,
-        }
+        })
     }
 }
 
@@ -527,7 +537,7 @@ mod rpc_options {
         );
 
         // Round-Trip
-        assert_eq!(hb, ClusterHeartbeat::from(rpc_hb));
+        assert_eq!(hb, ClusterHeartbeat::try_from(rpc_hb).unwrap());
     }
 
     #[test]
@@ -546,7 +556,7 @@ mod rpc_options {
         );
         assert_eq!(
             options.heartbeat,
-            ClusterHeartbeat::from(rpc_options.heartbeat.unwrap())
+            ClusterHeartbeat::try_from(rpc_options.heartbeat.unwrap()).unwrap()
         );
         assert!(rpc_options.node_options.is_empty());
     }
