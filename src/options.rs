@@ -1,13 +1,15 @@
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use bitcask::KeyValueDatabase;
-use prost::UnknownEnumValue;
 
 use crate::{
     droplet::transport_types::options_response::{
-        RpcClusterHeartbeat, RpcClusterQuorum,
-        rpc_cluster_heartbeat::{
-            EveryDuration, Never, RandomMillis, RpcHeartbeatFailAction, RpcHeartbeatFrequency,
+        RpcClusterOptions,
+        rpc_cluster_options::{
+            RpcClusterHeartbeat, RpcClusterQuorum,
+            rpc_cluster_heartbeat::{
+                EveryDuration, Never, RandomMillis, RpcHeartbeatFailAction, RpcHeartbeatFrequency,
+            },
         },
     },
     error::InvalidOptionError,
@@ -37,6 +39,18 @@ impl<DB: KeyValueDatabase> Default for ClusterOptions<DB> {
             quorum: ClusterQuorum::default(),
             heartbeat: ClusterHeartbeat::default(),
             node_options: DB::Options::default(),
+        }
+    }
+}
+
+impl<DB: KeyValueDatabase> From<ClusterOptions<DB>> for RpcClusterOptions {
+    fn from(value: ClusterOptions<DB>) -> Self {
+        RpcClusterOptions {
+            sharding_factor: value.sharding_factor as u32,
+            vnodes_per_shard: value.vnodes_per_shard as u32,
+            quorum: Some(RpcClusterQuorum::from(value.quorum)),
+            heartbeat: Some(RpcClusterHeartbeat::from(value.heartbeat)),
+            node_options: HashMap::new(),
         }
     }
 }
@@ -116,22 +130,22 @@ impl Default for ClusterQuorum {
     }
 }
 
-impl Into<RpcClusterQuorum> for ClusterQuorum {
-    fn into(self) -> RpcClusterQuorum {
+impl From<ClusterQuorum> for RpcClusterQuorum {
+    fn from(value: ClusterQuorum) -> Self {
         RpcClusterQuorum {
-            n_replicas: self.n_replicas as u32,
-            w_quorum: self.w_quorum as u32,
-            r_quorum: self.r_quorum as u32,
+            n_replicas: value.n_replicas as u32,
+            w_quorum: value.w_quorum as u32,
+            r_quorum: value.r_quorum as u32,
         }
     }
 }
 
-impl Into<ClusterQuorum> for RpcClusterQuorum {
-    fn into(self) -> ClusterQuorum {
+impl From<RpcClusterQuorum> for ClusterQuorum {
+    fn from(value: RpcClusterQuorum) -> Self {
         ClusterQuorum {
-            n_replicas: self.n_replicas as usize,
-            w_quorum: self.w_quorum as usize,
-            r_quorum: self.r_quorum as usize,
+            n_replicas: value.n_replicas as usize,
+            w_quorum: value.w_quorum as usize,
+            r_quorum: value.r_quorum as usize,
         }
     }
 }
@@ -238,9 +252,9 @@ pub enum HeartbeatFailAction {
     Suspect = 2,
 }
 
-impl Into<HeartbeatFailAction> for RpcHeartbeatFailAction {
-    fn into(self) -> HeartbeatFailAction {
-        match self {
+impl From<RpcHeartbeatFailAction> for HeartbeatFailAction {
+    fn from(value: RpcHeartbeatFailAction) -> Self {
+        match value {
             RpcHeartbeatFailAction::Ignore => HeartbeatFailAction::Ignore,
             RpcHeartbeatFailAction::Failfast => HeartbeatFailAction::Failfast,
             RpcHeartbeatFailAction::Suspect => HeartbeatFailAction::Suspect,
@@ -248,9 +262,9 @@ impl Into<HeartbeatFailAction> for RpcHeartbeatFailAction {
     }
 }
 
-impl Into<RpcHeartbeatFailAction> for HeartbeatFailAction {
-    fn into(self) -> RpcHeartbeatFailAction {
-        match self {
+impl From<HeartbeatFailAction> for RpcHeartbeatFailAction {
+    fn from(value: HeartbeatFailAction) -> Self {
+        match value {
             HeartbeatFailAction::Ignore => RpcHeartbeatFailAction::Ignore,
             HeartbeatFailAction::Failfast => RpcHeartbeatFailAction::Failfast,
             HeartbeatFailAction::Suspect => RpcHeartbeatFailAction::Suspect,
@@ -258,12 +272,37 @@ impl Into<RpcHeartbeatFailAction> for HeartbeatFailAction {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ClusterHeartbeat {
     pub frequency: HeartbeatFrequency,
     pub fail_action: HeartbeatFailAction,
     pub startup_grace_pings: usize,
     pub max_pings_before_evict: usize,
+}
+
+impl From<RpcClusterHeartbeat> for ClusterHeartbeat {
+    // TODO: Handle unwraps
+    fn from(value: RpcClusterHeartbeat) -> Self {
+        Self {
+            frequency: HeartbeatFrequency::from(value.rpc_heartbeat_frequency.unwrap()),
+            fail_action: HeartbeatFailAction::from(
+                RpcHeartbeatFailAction::try_from(value.fail_action).unwrap(),
+            ),
+            startup_grace_pings: value.startup_grace_pings as usize,
+            max_pings_before_evict: value.max_pings_before_evict as usize,
+        }
+    }
+}
+
+impl From<ClusterHeartbeat> for RpcClusterHeartbeat {
+    fn from(value: ClusterHeartbeat) -> Self {
+        Self {
+            rpc_heartbeat_frequency: Some(RpcHeartbeatFrequency::from(value.frequency)),
+            fail_action: value.fail_action as i32,
+            startup_grace_pings: value.startup_grace_pings as u32,
+            max_pings_before_evict: value.max_pings_before_evict as u32,
+        }
+    }
 }
 
 impl Default for ClusterHeartbeat {
@@ -404,12 +443,20 @@ mod validate {
 mod rpc_options {
     use std::time::Duration;
 
+    use bitcask::BitcaskInstance;
+
     use crate::{
         droplet::transport_types::options_response::{
-            RpcClusterQuorum,
-            rpc_cluster_heartbeat::{RpcHeartbeatFailAction, RpcHeartbeatFrequency},
+            RpcClusterOptions,
+            rpc_cluster_options::{
+                RpcClusterHeartbeat, RpcClusterQuorum,
+                rpc_cluster_heartbeat::{RpcHeartbeatFailAction, RpcHeartbeatFrequency},
+            },
         },
-        options::{ClusterQuorum, HeartbeatFailAction, HeartbeatFrequency},
+        options::{
+            ClusterHeartbeat, ClusterOptions, ClusterQuorum, HeartbeatFailAction,
+            HeartbeatFrequency,
+        },
     };
 
     #[test]
@@ -456,5 +503,51 @@ mod rpc_options {
         let suspect = HeartbeatFailAction::Suspect;
         let rpc_suspect: RpcHeartbeatFailAction = suspect.clone().into();
         assert_eq!(suspect, rpc_suspect.into());
+    }
+
+    #[test]
+    fn heartbeat() {
+        let hb = ClusterHeartbeat::default();
+        let rpc_hb = RpcClusterHeartbeat::from(hb.clone());
+
+        assert_eq!(
+            hb.frequency,
+            HeartbeatFrequency::from(rpc_hb.rpc_heartbeat_frequency.unwrap())
+        );
+        assert_eq!(
+            hb.fail_action,
+            HeartbeatFailAction::from(
+                RpcHeartbeatFailAction::try_from(rpc_hb.fail_action).unwrap()
+            )
+        );
+        assert_eq!(hb.startup_grace_pings as u32, rpc_hb.startup_grace_pings);
+        assert_eq!(
+            hb.max_pings_before_evict as u32,
+            rpc_hb.max_pings_before_evict
+        );
+
+        // Round-Trip
+        assert_eq!(hb, ClusterHeartbeat::from(rpc_hb));
+    }
+
+    #[test]
+    fn cluster_options() {
+        let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
+        let rpc_options = RpcClusterOptions::from(options.clone());
+
+        assert_eq!(options.sharding_factor as u32, rpc_options.sharding_factor);
+        assert_eq!(
+            options.vnodes_per_shard as u32,
+            rpc_options.vnodes_per_shard
+        );
+        assert_eq!(
+            options.quorum,
+            ClusterQuorum::from(rpc_options.quorum.unwrap())
+        );
+        assert_eq!(
+            options.heartbeat,
+            ClusterHeartbeat::from(rpc_options.heartbeat.unwrap())
+        );
+        assert!(rpc_options.node_options.is_empty());
     }
 }

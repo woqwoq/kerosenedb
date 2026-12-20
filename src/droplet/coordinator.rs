@@ -33,7 +33,7 @@ use crate::{
 pub struct Droplet<DB: KeyValueDatabase, C = Channel> {
     id: usize,
     dir: PathBuf,
-    options: ClusterOptions<DB>,
+    pub options: ClusterOptions<DB>,
 
     pub db: Arc<DB>,
     pub topology: Arc<DropletTopology<C>>,

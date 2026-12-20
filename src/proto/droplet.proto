@@ -74,42 +74,45 @@ message KeysResponse {
 // Options
 message OptionsRequest {}
 message OptionsResponse {
-  message RpcClusterQuorum {
-    uint32 n_replicas = 1;
-    uint32 w_quorum = 2;
-    uint32 r_quorum = 3;
+  message RpcClusterOptions {
+    message RpcClusterQuorum {
+      uint32 n_replicas = 1;
+      uint32 w_quorum = 2;
+      uint32 r_quorum = 3;
+    }
+
+    message RpcClusterHeartbeat {
+      enum RpcHeartbeatFailAction {
+        RPC_HEARTBEAT_FAIL_ACTION_IGNORE = 0;
+        RPC_HEARTBEAT_FAIL_ACTION_FAILFAST = 1;
+        RPC_HEARTBEAT_FAIL_ACTION_SUSPECT = 2;
+      }
+
+      message Never {}
+      message EveryDuration {
+        uint64 nanos = 1;
+      }
+      message RandomMillis {
+        uint64 start = 1;
+        uint64 end = 2;
+      }
+
+      oneof rpc_heartbeat_frequency {
+        Never never = 1;
+        EveryDuration every_duration = 2;
+        RandomMillis random_millis = 3;
+      }
+      RpcHeartbeatFailAction fail_action = 4;
+      uint32 startup_grace_pings = 5;
+      uint32 max_pings_before_evict = 6;
+    }
+
+    uint32 sharding_factor = 1;
+    uint32 vnodes_per_shard = 2;
+    RpcClusterQuorum quorum = 3;
+    RpcClusterHeartbeat heartbeat = 4;
+    map<string, string> node_options = 5;
   }
-
-  message RpcClusterHeartbeat {
-    enum RpcHeartbeatFailAction {
-      RPC_HEARTBEAT_FAIL_ACTION_IGNORE = 0;
-      RPC_HEARTBEAT_FAIL_ACTION_FAILFAST = 1;
-      RPC_HEARTBEAT_FAIL_ACTION_SUSPECT = 2;
-    }
-
-    message Never {}
-    message EveryDuration {
-      uint64 nanos = 1;
-    }
-    message RandomMillis {
-      uint64 start = 1;
-      uint64 end = 2;
-    }
-    oneof rpc_heartbeat_frequency {
-      Never never = 1;
-      EveryDuration every_duration = 2;
-      RandomMillis random_millis = 3;
-    }
-    RpcHeartbeatFailAction fail_action = 4;
-    uint32 startup_grace_pings = 5;
-    uint32 max_pings_before_evict = 6;
-  }
-
-  uint32 sharding_factor = 1;
-  uint32 vnodes_per_shard = 2;
-  RpcClusterQuorum quorum = 3;
-  RpcClusterHeartbeat heartbeat = 4;
-  map<string, string> node_options = 5;
 }
 
 // Internal Service
