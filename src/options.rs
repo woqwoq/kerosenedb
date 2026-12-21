@@ -43,6 +43,29 @@ impl<DB: KeyValueDatabase> Default for ClusterOptions<DB> {
     }
 }
 
+impl<DB: KeyValueDatabase> TryFrom<RpcClusterOptions> for ClusterOptions<DB> {
+    type Error = RpcDecodeError;
+
+    fn try_from(value: RpcClusterOptions) -> Result<Self, Self::Error> {
+        Ok(Self {
+            sharding_factor: value.sharding_factor as usize,
+            vnodes_per_shard: value.vnodes_per_shard as usize,
+            quorum: ClusterQuorum::from(
+                value
+                    .quorum
+                    .ok_or(RpcDecodeError::MissingField(String::from("heartbeat")))?,
+            ),
+            heartbeat: ClusterHeartbeat::try_from(
+                value
+                    .heartbeat
+                    .ok_or(RpcDecodeError::MissingField(String::from("heartbeat")))?,
+            )?,
+            node_options: DB::Options::default(), // TODO: Figure out a way to deserialize into
+                                                  // generic/get rid of the generic
+        })
+    }
+}
+
 impl<DB: KeyValueDatabase> From<ClusterOptions<DB>> for RpcClusterOptions {
     fn from(value: ClusterOptions<DB>) -> Self {
         RpcClusterOptions {
@@ -50,7 +73,9 @@ impl<DB: KeyValueDatabase> From<ClusterOptions<DB>> for RpcClusterOptions {
             vnodes_per_shard: value.vnodes_per_shard as u32,
             quorum: Some(RpcClusterQuorum::from(value.quorum)),
             heartbeat: Some(RpcClusterHeartbeat::from(value.heartbeat)),
-            node_options: HashMap::new(),
+            node_options: HashMap::new(), // TODO: Properly serialize this - might replace to
+                                          // serde deserialization into JSON as Node Options are
+                                          // variable anyway
         }
     }
 }
@@ -283,6 +308,7 @@ pub struct ClusterHeartbeat {
 impl TryFrom<RpcClusterHeartbeat> for ClusterHeartbeat {
     type Error = RpcDecodeError;
 
+    // Errors when missing field or unexpected enum value
     fn try_from(value: RpcClusterHeartbeat) -> Result<Self, Self::Error> {
         Ok(Self {
             frequency: HeartbeatFrequency::from(
@@ -560,4 +586,5 @@ mod rpc_options {
         );
         assert!(rpc_options.node_options.is_empty());
     }
+    // TODO: Coverage - unit tests for TryFrom at impl TryFrom<RpcClusterHeartbeat> for ClusterHeartbeat {
 }

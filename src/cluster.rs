@@ -185,6 +185,13 @@ impl LocalCluster {
             .await
             .map_err(|e| ClusterError::DropletError(DropletError::PeerError(e)))
     }
+
+    pub async fn options<DB: KeyValueDatabase>(&self) -> Result<ClusterOptions<DB>, ClusterError> {
+        self.get_client()?
+            .options()
+            .await
+            .map_err(|e| ClusterError::DropletError(DropletError::PeerError(e)))
+    }
 }
 
 #[cfg(test)]
@@ -952,6 +959,22 @@ mod test {
             assert!(ic.contains(&1u32.to_be_bytes()).await.unwrap());
 
             assert_eq!(cluster.topology().await.unwrap().len(), 3);
+        }
+
+        #[tokio::test]
+        async fn options() {
+            let dir = tempfile::tempdir().unwrap();
+            let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
+            let cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
+
+            let ret_options: ClusterOptions<BitcaskInstance> = cluster.options().await.unwrap();
+            assert_eq!(options.sharding_factor, ret_options.sharding_factor);
+            assert_eq!(options.vnodes_per_shard, ret_options.vnodes_per_shard);
+            assert_eq!(options.quorum, ret_options.quorum);
+            assert_eq!(options.heartbeat, ret_options.heartbeat);
+
+            // TODO: Actually serialize/deserialize node options (somehow)
+            // assert_eq!(BitcaskOptions::default(), ret_options.node_options);
         }
     }
 }

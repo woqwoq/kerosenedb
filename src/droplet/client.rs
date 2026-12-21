@@ -3,6 +3,7 @@ use std::{
     net::{AddrParseError, SocketAddr},
 };
 
+use bitcask::KeyValueDatabase;
 use tonic::{
     Request, Status,
     transport::{Channel, Endpoint},
@@ -18,9 +19,11 @@ use crate::{
             TopologyRequest, TopologyResponse,
             droplet_internal_service_client::DropletInternalServiceClient,
             droplet_service_client::DropletServiceClient, keys_internal_response::KeyEntry,
+            options_response::RpcClusterOptions,
         },
     },
-    error::NetworkError,
+    error::{NetworkError, RpcDecodeError},
+    options::ClusterOptions,
 };
 
 pub fn socket_addr_to_url(addr: &SocketAddr) -> String {
@@ -281,6 +284,22 @@ impl DropletServiceClientWrapper {
             .length(Self::build_length_request())
             .await
             .map(|response| response.into_inner().length as usize)
+    }
+
+    pub async fn options<DB: KeyValueDatabase>(&self) -> Result<ClusterOptions<DB>, Status> {
+        self.inner
+            .clone()
+            .options(Self::build_options_request())
+            .await
+            .map(|response| {
+                response
+                    .into_inner()
+                    .options
+                    .ok_or(RpcDecodeError::MissingField(String::from("options")))
+            })?
+            .map(ClusterOptions::try_from)
+            .flatten()
+            .map_err(|e| Status::internal(e.to_string()))
     }
 }
 
