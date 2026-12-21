@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::Arc,
@@ -7,6 +7,7 @@ use std::{
 };
 
 use bitcask::KeyValueDatabase;
+use rs_merkle::{Hasher, MerkleTree, algorithms::Sha256};
 use tokio::sync::watch::{Receiver, Sender};
 use tonic::{
     Status,
@@ -136,6 +137,60 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
                     }
                     HeartbeatFailAction::Ignore => {}
                 }
+            }
+        }
+    }
+
+    async fn anti_entropy_task(&self, mut rx: Receiver<()>, tx: Sender<()>) {
+        loop {
+            // TODO: Export this to options jsut like HeartbeatFrequency
+            if tokio::time::timeout(Duration::from_secs(5), rx.changed())
+                .await
+                .is_ok()
+            {
+                break;
+            }
+
+            // Gather all of the keys this Droplet owns
+            let mut my_keys = Vec::new();
+            for key in self.db.keys() {
+                if let Ok(Some(bytes)) = self.db.get(&key)
+                    && let Ok(envelope_header) = ClusterDataEnvelopeHeader::decode(&bytes)
+                {
+                    my_keys.push((key, envelope_header));
+                }
+            }
+
+            // TODO: Sort entries by key
+            my_keys.sort_by_key(|(_, h)| h.timestamp);
+
+            // Build a Merkle Tree per relevant Droplet
+            let mut trees: HashMap<SocketAddr, MerkleTree<Sha256>> = HashMap::new();
+            // TODO: Use header in the hash computation
+            for (key, header) in my_keys {
+                for droplet_addr in self.topology.get_shards_for_key(&key).unwrap() {
+                    if self.topology.own_address != droplet_addr {
+                        continue;
+                    }
+
+                    if let Some(tree) = trees.get_mut(&droplet_addr) {
+                        tree.insert(Sha256::hash(&key));
+                    } else {
+                        let mut tree = MerkleTree::new();
+                        tree.insert(Sha256::hash(&key));
+                        trees.insert(droplet_addr, tree);
+                    }
+                }
+            }
+
+            // Commit the tree changes
+            for tree in trees.values_mut() {
+                tree.commit();
+            }
+
+            // TODO: Challenge Droplets with their relevant items that we contain
+            for droplet_addr in trees.keys() {
+                // TODO: Add internal RPC to send the merkle tree
             }
         }
     }
