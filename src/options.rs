@@ -489,6 +489,7 @@ mod rpc_options {
                 rpc_cluster_heartbeat::{RpcHeartbeatFailAction, RpcHeartbeatFrequency},
             },
         },
+        error::RpcDecodeError,
         options::{
             ClusterHeartbeat, ClusterOptions, ClusterQuorum, HeartbeatFailAction,
             HeartbeatFrequency,
@@ -587,4 +588,66 @@ mod rpc_options {
         assert!(rpc_options.node_options.is_empty());
     }
     // TODO: Coverage - unit tests for TryFrom at impl TryFrom<RpcClusterHeartbeat> for ClusterHeartbeat {
+    #[test]
+    fn heartbeat_try_from() {
+        let rpc_heartbeat: RpcClusterHeartbeat = ClusterHeartbeat::default().into();
+        let heartbeat: Result<ClusterHeartbeat, RpcDecodeError> = rpc_heartbeat.try_into();
+
+        assert!(heartbeat.is_ok());
+        assert_eq!(rpc_heartbeat, heartbeat.unwrap().into());
+
+        // Error case - HeartbeatFrequency Enum with unexpected value 44
+        let mut rpc_heartbeat: RpcClusterHeartbeat = ClusterHeartbeat::default().into();
+        rpc_heartbeat.fail_action = 44; // 0, 1, 2 are the only allowed values
+
+        let err_heartbeat: Result<ClusterHeartbeat, RpcDecodeError> = rpc_heartbeat.try_into();
+        assert!(matches!(
+            err_heartbeat,
+            Err(RpcDecodeError::UnexpectedEnumValue(_, 44))
+        ));
+    }
+
+    #[test]
+    fn options_try_from() {
+        let w_options: ClusterOptions<BitcaskInstance> = ClusterOptions::default();
+        let rpc_options: RpcClusterOptions = w_options.clone().into();
+        let options: Result<ClusterOptions<BitcaskInstance>, RpcDecodeError> =
+            rpc_options.clone().try_into();
+
+        assert!(options.is_ok());
+        assert_eq!(rpc_options, options.unwrap().into()); // Holds only due to an assumptions that
+        // options are always default - options.rs:63
+
+        // Make a heartbeat field None when Some is expected
+        let mut rpc_options: RpcClusterOptions = w_options.clone().into();
+
+        rpc_options.heartbeat = None;
+
+        let err_options: Result<ClusterOptions<BitcaskInstance>, RpcDecodeError> =
+            rpc_options.clone().try_into();
+        assert!(matches!(err_options, Err(RpcDecodeError::MissingField(_))));
+
+        // Make a quorum field None when Some is expected
+        let mut rpc_options: RpcClusterOptions = w_options.clone().into();
+
+        rpc_options.quorum = None;
+
+        let err_options: Result<ClusterOptions<BitcaskInstance>, RpcDecodeError> =
+            rpc_options.clone().try_into();
+        assert!(matches!(err_options, Err(RpcDecodeError::MissingField(_))));
+
+        // Recreate same error as heartbeat_try_from() at options.rs:600
+        let mut rpc_options: RpcClusterOptions = w_options.clone().into();
+
+        let mut existing = rpc_options.heartbeat.unwrap();
+        existing.fail_action = 44;
+        rpc_options.heartbeat = Some(existing);
+
+        let err_options: Result<ClusterOptions<BitcaskInstance>, RpcDecodeError> =
+            rpc_options.clone().try_into();
+        assert!(matches!(
+            err_options,
+            Err(RpcDecodeError::UnexpectedEnumValue(_, 44))
+        ));
+    }
 }
