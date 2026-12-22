@@ -153,8 +153,11 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
             }
 
             // Gather all of the keys this Droplet owns
+            let mut keys = self.db.keys();
+            keys.sort();
+
             let mut my_keys = Vec::new();
-            for key in self.db.keys() {
+            for key in keys {
                 if let Ok(Some(bytes)) = self.db.get(&key)
                     && let Ok(envelope_header) = ClusterDataEnvelopeHeader::decode(&bytes)
                 {
@@ -162,14 +165,12 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
                 }
             }
 
-            // TODO: Avoid allocations here
-            my_keys.sort_by_key(|(k, _)| k.clone());
-
             // Build a Merkle Tree per relevant Droplet
+            // TODO: Move this loop to the key gather above
             let mut trees: HashMap<SocketAddr, MerkleTree<Sha256>> = HashMap::new();
             for (key, header) in my_keys {
                 for droplet_addr in self.topology.get_shards_for_key(&key).unwrap() {
-                    if self.topology.own_address != droplet_addr {
+                    if self.topology.own_address == droplet_addr {
                         continue;
                     }
 
@@ -196,8 +197,10 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
             }
 
             // TODO: Challenge Droplets with their relevant items that we contain
-            for droplet_addr in trees.keys() {
-                // TODO: Add internal RPC to send the merkle tree
+            for (droplet_addr, tree) in trees {
+                // TODO: Add internal RPC to request the merkle tree of the challenged node.
+                // This node acts as a coordinator in this case and is reponsible for solving the
+                // conflict if present.
             }
         }
     }
