@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::Arc,
@@ -8,6 +8,7 @@ use std::{
 
 use bitcask::KeyValueDatabase;
 use rs_merkle::{Hasher, MerkleTree, algorithms::Sha256};
+use sha2::Digest;
 use tokio::sync::watch::{Receiver, Sender};
 use tonic::{
     Status,
@@ -161,23 +162,29 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
                 }
             }
 
-            // TODO: Sort entries by key
-            my_keys.sort_by_key(|(_, h)| h.timestamp);
+            // TODO: Avoid allocations here
+            my_keys.sort_by_key(|(k, _)| k.clone());
 
             // Build a Merkle Tree per relevant Droplet
             let mut trees: HashMap<SocketAddr, MerkleTree<Sha256>> = HashMap::new();
-            // TODO: Use header in the hash computation
             for (key, header) in my_keys {
                 for droplet_addr in self.topology.get_shards_for_key(&key).unwrap() {
                     if self.topology.own_address != droplet_addr {
                         continue;
                     }
 
+                    // TODO: Reuse shared code
+                    let mut hasher = sha2::Sha256::new();
                     if let Some(tree) = trees.get_mut(&droplet_addr) {
-                        tree.insert(Sha256::hash(&key));
+                        hasher.update(&key);
+                        hasher.update(header.encode());
+                        tree.insert(hasher.finalize().into());
                     } else {
                         let mut tree = MerkleTree::new();
-                        tree.insert(Sha256::hash(&key));
+                        hasher.update(&key);
+                        hasher.update(header.encode());
+                        tree.insert(hasher.finalize().into());
+
                         trees.insert(droplet_addr, tree);
                     }
                 }
