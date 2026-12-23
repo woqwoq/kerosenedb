@@ -1,6 +1,5 @@
 pub mod client;
 pub mod coordinator;
-pub mod hash_tree;
 pub mod server;
 pub mod topology;
 

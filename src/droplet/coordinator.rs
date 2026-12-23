@@ -7,8 +7,7 @@ use std::{
 };
 
 use bitcask::KeyValueDatabase;
-use rs_merkle::{Hasher, MerkleTree, algorithms::Sha256};
-use sha2::Digest;
+use merkle_search_tree::{MerkleSearchTree, diff::PageRange, digest::RootHash};
 use tokio::sync::watch::{Receiver, Sender};
 use tonic::{
     Status,
@@ -167,33 +166,30 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
 
             // Build a Merkle Tree per relevant Droplet
             // TODO: Move this loop to the key gather above
-            let mut trees: HashMap<SocketAddr, MerkleTree<Sha256>> = HashMap::new();
+            let mut trees: HashMap<
+                SocketAddr,
+                MerkleSearchTree<Box<[u8]>, ClusterDataEnvelopeHeader>,
+            > = HashMap::new();
+
             for (key, header) in my_keys {
                 for droplet_addr in self.topology.get_shards_for_key(&key).unwrap() {
                     if self.topology.own_address == droplet_addr {
                         continue;
                     }
 
-                    // TODO: Reuse shared code
-                    let mut hasher = sha2::Sha256::new();
-                    if let Some(tree) = trees.get_mut(&droplet_addr) {
-                        hasher.update(&key);
-                        hasher.update(header.encode());
-                        tree.insert(hasher.finalize().into());
-                    } else {
-                        let mut tree = MerkleTree::new();
-                        hasher.update(&key);
-                        hasher.update(header.encode());
-                        tree.insert(hasher.finalize().into());
-
-                        trees.insert(droplet_addr, tree);
-                    }
+                    trees
+                        .entry(droplet_addr)
+                        .and_modify(|tree| tree.upsert(key.clone(), &header))
+                        .or_default();
                 }
             }
 
-            // Commit the tree changes
-            for tree in trees.values_mut() {
-                tree.commit();
+            for tree in trees.values() {
+                let range = tree
+                    .serialise_page_ranges()
+                    .unwrap()
+                    .iter()
+                    .map(|range| range.into_hash());
             }
 
             // TODO: Challenge Droplets with their relevant items that we contain

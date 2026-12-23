@@ -1,4 +1,7 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    hash::Hash,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use crate::{
     droplet::transport_types::keys_internal_response::{
@@ -48,6 +51,13 @@ impl From<RpcClusterDataEnvelopeHeader> for ClusterDataEnvelopeHeader {
             is_tombstone: if value.is_tombstone { 1 } else { 0 },
             timestamp: value.timestamp,
         }
+    }
+}
+
+impl Hash for ClusterDataEnvelopeHeader {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.is_tombstone.hash(state);
+        self.timestamp.hash(state);
     }
 }
 

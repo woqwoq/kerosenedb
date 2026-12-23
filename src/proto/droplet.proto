@@ -130,6 +130,7 @@ service DropletInternalService {
   rpc PeersInternal(PeersInternalRequest) returns (PeersInternalResponse) {}
   rpc ContainsInternal(ContainsInternalRequest) returns (ContainsInternalResponse) {}
   rpc KeysInternal(KeysInternalRequest) returns (KeysInternalResponse) {}
+  rpc AntiEntropyDigest(AntiEntropyDigestRequest) returns (AntiEntropyDigestResponse) {}
 }
 
 // Get
@@ -179,4 +180,9 @@ message KeysInternalResponse {
   }
 
   repeated KeyEntry keys = 1;
+}
+
+message AntiEntropyDigestRequest {}
+message AntiEntropyDigestResponse {
+  bytes root_hash = 1;
 }
