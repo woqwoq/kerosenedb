@@ -185,11 +185,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
             }
 
             for tree in trees.values() {
-                let range = tree
-                    .serialise_page_ranges()
-                    .unwrap()
-                    .iter()
-                    .map(|range| range.into_hash());
+                let range = tree.serialise_page_ranges().unwrap().first().unwrap();
             }
 
             // TODO: Challenge Droplets with their relevant items that we contain

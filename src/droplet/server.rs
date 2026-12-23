@@ -5,14 +5,14 @@ use crate::{
     droplet::{
         coordinator::Droplet,
         transport_types::{
-            self, ContainsInternalRequest, ContainsInternalResponse, ContainsRequest,
-            ContainsResponse, GetInternalRequest, GetInternalResponse, GetRequest, GetResponse,
-            KeysInternalRequest, KeysInternalResponse, KeysRequest, KeysResponse, LengthRequest,
-            LengthResponse, OptionsRequest, OptionsResponse, PeersInternalRequest,
-            PeersInternalResponse, PingInternalRequest, PingInternalResponse, PingRequest,
-            PingResponse, PutInternalRequest, PutInternalResponse, PutRequest, PutResponse,
-            RemoveRequest, RemoveResponse, TopologyRequest, TopologyResponse,
-            options_response::RpcClusterOptions,
+            self, AntiEntropyDigestInternalRequest, AntiEntropyDigestInternalResponse,
+            ContainsInternalRequest, ContainsInternalResponse, ContainsRequest, ContainsResponse,
+            GetInternalRequest, GetInternalResponse, GetRequest, GetResponse, KeysInternalRequest,
+            KeysInternalResponse, KeysRequest, KeysResponse, LengthRequest, LengthResponse,
+            OptionsRequest, OptionsResponse, PeersInternalRequest, PeersInternalResponse,
+            PingInternalRequest, PingInternalResponse, PingRequest, PingResponse,
+            PutInternalRequest, PutInternalResponse, PutRequest, PutResponse, RemoveRequest,
+            RemoveResponse, TopologyRequest, TopologyResponse, options_response::RpcClusterOptions,
         },
     },
     envelope::ClusterDataEnvelope,
@@ -189,6 +189,19 @@ where
         Ok(Response::new(KeysInternalResponse {
             keys: self
                 .keys_internal()
+                .map_err(|e| Status::internal(format!("{e}")))?,
+        }))
+    }
+
+    async fn anti_entropy_digest_internal(
+        &self,
+        request: Request<AntiEntropyDigestInternalRequest>,
+    ) -> Result<Response<AntiEntropyDigestInternalResponse>, Status> {
+        let inner = request.into_inner();
+
+        Ok(Response::new(AntiEntropyDigestInternalResponse {
+            root_hash: self
+                .anti_entropy_digest_internal(inner.source_addr)
                 .map_err(|e| Status::internal(format!("{e}")))?,
         }))
     }

@@ -123,6 +123,11 @@ message OptionsResponse {
 //
 // Get/Put Write/Read RAW Bytes from the engine without any envelopes.
 // Contains/Keys directly poll target Droplet's Index.
+//
+// AntiEntropy-prefixed RPCs are designed for a 2-step conflict resolution:
+// 1. Poll Digest from challenged node
+// 2. If equal, close the chain.
+// 3. Else Poll Pages and compute diff based on those
 service DropletInternalService {
   rpc GetInternal(GetInternalRequest) returns (GetInternalResponse) {}
   rpc PutInternal(PutInternalRequest) returns (PutInternalResponse) {}
@@ -130,7 +135,8 @@ service DropletInternalService {
   rpc PeersInternal(PeersInternalRequest) returns (PeersInternalResponse) {}
   rpc ContainsInternal(ContainsInternalRequest) returns (ContainsInternalResponse) {}
   rpc KeysInternal(KeysInternalRequest) returns (KeysInternalResponse) {}
-  rpc AntiEntropyDigest(AntiEntropyDigestRequest) returns (AntiEntropyDigestResponse) {}
+  rpc AntiEntropyDigestInternal(AntiEntropyDigestInternalRequest) returns (AntiEntropyDigestInternalResponse) {}
+  rpc AntiEntropyPagesInternal(AntiEntropyPagesInternalRequest) returns (AntiEntropyPagesInternalResponse) {}
 }
 
 // Get
@@ -182,7 +188,18 @@ message KeysInternalResponse {
   repeated KeyEntry keys = 1;
 }
 
-message AntiEntropyDigestRequest {}
-message AntiEntropyDigestResponse {
+// Anti-Entropy's First Request - Digest
+message AntiEntropyDigestInternalRequest {
+  string source_addr = 1;
+}
+message AntiEntropyDigestInternalResponse {
   bytes root_hash = 1;
+}
+
+// Anti-Entropy's Follow-up Request - Pages
+message AntiEntropyPagesInternalRequest {}
+message AntiEntropyPagesInternalResponse {
+  string start_bounds = 1;
+  string end_bounds = 2;
+  repeated bytes hash = 3;
 }
