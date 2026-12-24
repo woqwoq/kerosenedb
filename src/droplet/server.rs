@@ -199,10 +199,9 @@ where
     ) -> Result<Response<AntiEntropyDigestInternalResponse>, Status> {
         let inner = request.into_inner();
 
-        Ok(Response::new(AntiEntropyDigestInternalResponse {
-            root_hash: self
-                .anti_entropy_digest_internal(inner.source_addr)
-                .map_err(|e| Status::internal(format!("{e}")))?,
-        }))
+        match self.anti_entropy_digest_internal(inner.source_addr) {
+            Ok(_) => todo!("happy path"),
+            Err(e) => Err(Status::internal(format!("{e}"))),
+        }
     }
 }

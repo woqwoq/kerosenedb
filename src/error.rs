@@ -19,6 +19,8 @@ pub enum DropletError {
     EngineFailure(Status),
     #[error("unexpected error while starting a storage engine: {0}")]
     EngineStartupFailure(Status),
+    #[error("an internal key digest MST needs a rehash")]
+    MerkleTreeNeedsRehash,
     #[error("the consistent hash ring is not synchronized to the list of known Droplets")]
     RingNotSynchronized,
     #[error("quorum error: {0}")]
@@ -35,6 +37,8 @@ pub enum DropletError {
     ClusterDataEnvelopeError(#[from] ClusterDataEnvelopeError),
     #[error("invalid cluster options: {0}")]
     InvalidOptionError(#[from] InvalidOptionError),
+    #[error("failed to decode and RPC wire message: {0}")]
+    RpcDecodeError(#[from] RpcDecodeError),
 }
 
 #[derive(Error, Debug)]
@@ -87,4 +91,6 @@ pub enum RpcDecodeError {
         "received an unexpected value '{0}' for field '{1}' when converting between internal and RPC wire"
     )]
     UnexpectedEnumValue(String, i32),
+    #[error("failed to parse the socket address: {0}")]
+    InvalidSocketAddressFormat(#[from] AddrParseError),
 }

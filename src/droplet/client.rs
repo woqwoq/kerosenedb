@@ -19,7 +19,6 @@ use crate::{
             TopologyRequest, TopologyResponse,
             droplet_internal_service_client::DropletInternalServiceClient,
             droplet_service_client::DropletServiceClient, keys_internal_response::KeyEntry,
-            options_response::RpcClusterOptions,
         },
     },
     error::{NetworkError, RpcDecodeError},

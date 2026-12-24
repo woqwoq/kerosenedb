@@ -19,6 +19,8 @@ use crate::{
     droplet::{
         topology::{DropletTopology, PeerState},
         transport_types::{
+            AntiEntropyDigestInternalResponse,
+            anti_entropy_digest_internal_response::RpcMstPage,
             droplet_internal_service_server::DropletInternalServiceServer,
             droplet_service_server::DropletServiceServer,
             keys_internal_response::{KeyEntry, key_entry::RpcClusterDataEnvelopeHeader},
@@ -26,7 +28,7 @@ use crate::{
         },
     },
     envelope::{ClusterDataEnvelope, ClusterDataEnvelopeHeader},
-    error::{DropletError, QuorumError},
+    error::{DropletError, QuorumError, RpcDecodeError},
     log::{emit_droplet_start_log, emit_heartbeat_log},
     options::{ClusterOptions, HeartbeatFailAction},
 };
@@ -180,7 +182,8 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
                     trees
                         .entry(droplet_addr)
                         .and_modify(|tree| tree.upsert(key.clone(), &header))
-                        .or_default();
+                        .or_default()
+                        .upsert(key.clone(), &header);
                 }
             }
 
@@ -491,5 +494,44 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         }
 
         Ok((topology, failures))
+    }
+
+    pub fn anti_entropy_digest_internal(
+        &self,
+        source_addr: String,
+    ) -> Result<AntiEntropyDigestInternalResponse, DropletError> {
+        let mut tree = MerkleSearchTree::default();
+        let source_addr: SocketAddr = source_addr.parse().map_err(|e| {
+            DropletError::RpcDecodeError(RpcDecodeError::InvalidSocketAddressFormat(e))
+        })?;
+
+        // Gather all of the keys this Droplet owns
+        let mut keys = self.db.keys();
+        keys.sort();
+
+        // TODO: We skip keys that are missing - let the coordinator deal with conflict resolution.
+        // TODO: Might need to handle engine read failure instead of swallowing.
+        for key in keys {
+            if self
+                .topology
+                .get_shards_for_key(&key)?
+                .contains(&source_addr)
+                && let Ok(Some(bytes)) = self.db.get(&key)
+            {
+                let header = ClusterDataEnvelopeHeader::decode(&bytes)?;
+                tree.upsert(key, &header);
+            }
+        }
+
+        let root_hash = tree.root_hash().as_bytes().to_vec();
+
+        let pages = tree
+            .serialise_page_ranges()
+            .ok_or(DropletError::MerkleTreeNeedsRehash)?
+            .into_iter()
+            .map(RpcMstPage::from)
+            .collect();
+
+        Ok(AntiEntropyDigestInternalResponse { root_hash, pages })
     }
 }
