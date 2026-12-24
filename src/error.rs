@@ -93,4 +93,6 @@ pub enum RpcDecodeError {
     UnexpectedEnumValue(String, i32),
     #[error("failed to parse the socket address: {0}")]
     InvalidSocketAddressFormat(#[from] AddrParseError),
+    #[error("failed to parse the field into a 128bit hash due to length mismatch")]
+    UnexpectedHashLength,
 }

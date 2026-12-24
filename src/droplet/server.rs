@@ -200,7 +200,7 @@ where
         let inner = request.into_inner();
 
         match self.anti_entropy_digest_internal(inner.source_addr) {
-            Ok(_) => todo!("happy path"),
+            Ok(response) => Ok(Response::new(response)),
             Err(e) => Err(Status::internal(format!("{e}"))),
         }
     }

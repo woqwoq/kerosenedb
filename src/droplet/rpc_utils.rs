@@ -3,18 +3,25 @@ use merkle_search_tree::{
     digest::PageDigest,
 };
 
-use crate::droplet::transport_types::anti_entropy_digest_internal_response::RpcMstPage;
+use crate::{
+    droplet::transport_types::anti_entropy_digest_internal_response::RpcMstPage,
+    error::RpcDecodeError,
+};
 
-// TODO: Migrate to TryFrom
-impl From<RpcMstPage> for OwnedPageRange<Box<[u8]>> {
-    fn from(value: RpcMstPage) -> Self {
-        let hash: [u8; 16] = value.hash.try_into().unwrap();
+impl TryFrom<RpcMstPage> for OwnedPageRange<Box<[u8]>> {
+    type Error = RpcDecodeError;
 
-        Self::new(
+    fn try_from(value: RpcMstPage) -> Result<Self, Self::Error> {
+        Ok(Self::new(
             value.key_start_bound.into_boxed_slice(),
             value.key_end_bound.into_boxed_slice(),
-            PageDigest::new(hash),
-        )
+            PageDigest::new(
+                value
+                    .hash
+                    .try_into()
+                    .map_err(|_| RpcDecodeError::UnexpectedHashLength)?,
+            ),
+        ))
     }
 }
 

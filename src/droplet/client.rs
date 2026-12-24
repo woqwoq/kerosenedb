@@ -13,10 +13,11 @@ use crate::{
     droplet::{
         topology::{ClusterTopology, ClusterTopologyView},
         transport_types::{
+            AntiEntropyDigestInternalRequest, AntiEntropyDigestInternalResponse,
             ContainsInternalRequest, ContainsRequest, GetInternalRequest, GetRequest,
             KeysInternalRequest, KeysRequest, LengthRequest, OptionsRequest, PeersInternalRequest,
             PingInternalRequest, PingRequest, PutInternalRequest, PutRequest, RemoveRequest,
-            TopologyRequest, TopologyResponse,
+            TopologyRequest, TopologyResponse, anti_entropy_digest_internal_response::RpcMstPage,
             droplet_internal_service_client::DropletInternalServiceClient,
             droplet_service_client::DropletServiceClient, keys_internal_response::KeyEntry,
         },
@@ -70,6 +71,14 @@ impl DropletInternalServiceClientWrapper {
 
     fn build_keys_internal_request() -> Request<KeysInternalRequest> {
         Request::new(KeysInternalRequest::default())
+    }
+
+    fn build_anti_entropy_digest_internal_request(
+        source_addr: &SocketAddr,
+    ) -> Request<AntiEntropyDigestInternalRequest> {
+        Request::new(AntiEntropyDigestInternalRequest {
+            source_addr: source_addr.to_string(),
+        })
     }
 
     pub async fn get(&self, key: &[u8]) -> Result<Option<Box<[u8]>>, Status> {
@@ -130,6 +139,19 @@ impl DropletInternalServiceClientWrapper {
             .keys_internal(Self::build_keys_internal_request())
             .await
             .map(|response| response.into_inner().keys)
+    }
+
+    pub async fn anti_entropy_digest(
+        &self,
+        source_addr: &SocketAddr,
+    ) -> Result<AntiEntropyDigestInternalResponse, Status> {
+        self.inner
+            .clone()
+            .anti_entropy_digest_internal(Self::build_anti_entropy_digest_internal_request(
+                source_addr,
+            ))
+            .await
+            .map(|response| response.into_inner())
     }
 }
 
@@ -539,5 +561,43 @@ mod internal {
         let client = DropletInternalServiceClientWrapper::connect_lazy(&addr).unwrap();
 
         assert_eq!(client.peers().await.unwrap(), vec![]);
+    }
+
+    #[tokio::test]
+    async fn anti_entropy_digest() {
+        let addr = allocate_free_addr().await;
+        let _droplet = start_droplet_with_peers(&addr, &[]).await;
+        let client = DropletInternalServiceClientWrapper::connect_lazy(&addr).unwrap();
+
+        assert!(
+            client
+                .put(
+                    &1u32.to_be_bytes(),
+                    &ClusterDataEnvelope::new(&1u32.to_be_bytes()).encode()
+                )
+                .await
+                .is_ok()
+        );
+
+        // Send a digest request with Droplet's own address to get a list of ALL keys in the digest.
+        let digest1 = client.anti_entropy_digest(&addr).await.unwrap();
+
+        assert!(
+            client
+                .put(
+                    &2u32.to_be_bytes(),
+                    &ClusterDataEnvelope::new(&2u32.to_be_bytes()).encode()
+                )
+                .await
+                .is_ok()
+        );
+
+        // Produce another digest after modifying internal database state
+        let digest2 = client.anti_entropy_digest(&addr).await.unwrap();
+
+        assert_ne!(digest1, digest2);
+        assert_ne!(digest1.root_hash, digest2.root_hash);
+
+        assert_ne!(digest1.pages, digest2.pages);
     }
 }

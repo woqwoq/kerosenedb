@@ -154,11 +154,8 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
             }
 
             // Gather all of the keys this Droplet owns
-            let mut keys = self.db.keys();
-            keys.sort();
-
             let mut my_keys = Vec::new();
-            for key in keys {
+            for key in self.db.keys() {
                 if let Ok(Some(bytes)) = self.db.get(&key)
                     && let Ok(envelope_header) = ClusterDataEnvelopeHeader::decode(&bytes)
                 {
@@ -506,17 +503,17 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         })?;
 
         // Gather all of the keys this Droplet owns
-        let mut keys = self.db.keys();
-        keys.sort();
-
-        // TODO: We skip keys that are missing - let the coordinator deal with conflict resolution.
-        // TODO: Might need to handle engine read failure instead of swallowing.
-        for key in keys {
+        // Any sort of engine failure should be treated fatal for this section.
+        // Missing values are omited - coordinator will take of conflict resolution.
+        for key in self.db.keys() {
             if self
                 .topology
                 .get_shards_for_key(&key)?
                 .contains(&source_addr)
-                && let Ok(Some(bytes)) = self.db.get(&key)
+                && let Some(bytes) = self
+                    .db
+                    .get(&key)
+                    .map_err(|e| DropletError::EngineFailure(Status::internal(e.to_string())))?
             {
                 let header = ClusterDataEnvelopeHeader::decode(&bytes)?;
                 tree.upsert(key, &header);
