@@ -11,13 +11,14 @@ use tonic::{
 
 use crate::{
     droplet::{
+        rpc_utils::AntiEntropyDigest,
         topology::{ClusterTopology, ClusterTopologyView},
         transport_types::{
             AntiEntropyDigestInternalRequest, AntiEntropyDigestInternalResponse,
             ContainsInternalRequest, ContainsRequest, GetInternalRequest, GetRequest,
             KeysInternalRequest, KeysRequest, LengthRequest, OptionsRequest, PeersInternalRequest,
             PingInternalRequest, PingRequest, PutInternalRequest, PutRequest, RemoveRequest,
-            TopologyRequest, TopologyResponse, anti_entropy_digest_internal_response::RpcMstPage,
+            TopologyRequest, TopologyResponse,
             droplet_internal_service_client::DropletInternalServiceClient,
             droplet_service_client::DropletServiceClient, keys_internal_response::KeyEntry,
         },
@@ -144,14 +145,17 @@ impl DropletInternalServiceClientWrapper {
     pub async fn anti_entropy_digest(
         &self,
         source_addr: &SocketAddr,
-    ) -> Result<AntiEntropyDigestInternalResponse, Status> {
+    ) -> Result<AntiEntropyDigest, Status> {
         self.inner
             .clone()
             .anti_entropy_digest_internal(Self::build_anti_entropy_digest_internal_request(
                 source_addr,
             ))
             .await
-            .map(|response| response.into_inner())
+            .and_then(|response| {
+                AntiEntropyDigest::try_from(response.into_inner())
+                    .map_err(|e| Status::internal(format!("{e}")))
+            })
     }
 }
 
@@ -318,8 +322,7 @@ impl DropletServiceClientWrapper {
                     .options
                     .ok_or(RpcDecodeError::MissingField(String::from("options")))
             })?
-            .map(ClusterOptions::try_from)
-            .flatten()
+            .and_then(ClusterOptions::try_from)
             .map_err(|e| Status::internal(e.to_string()))
     }
 }
@@ -598,6 +601,6 @@ mod internal {
         assert_ne!(digest1, digest2);
         assert_ne!(digest1.root_hash, digest2.root_hash);
 
-        assert_ne!(digest1.pages, digest2.pages);
+        assert_ne!(digest1.page_ranges, digest2.page_ranges);
     }
 }

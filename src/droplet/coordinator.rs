@@ -7,7 +7,7 @@ use std::{
 };
 
 use bitcask::KeyValueDatabase;
-use merkle_search_tree::{MerkleSearchTree, diff::PageRange, digest::RootHash};
+use merkle_search_tree::MerkleSearchTree;
 use tokio::sync::watch::{Receiver, Sender};
 use tonic::{
     Status,

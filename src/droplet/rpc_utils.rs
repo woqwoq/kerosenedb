@@ -1,12 +1,46 @@
 use merkle_search_tree::{
-    diff::{OwnedPageRange, PageRange},
+    diff::{OwnedPageRange, PageRange, PageRangeSnapshot},
     digest::PageDigest,
 };
 
 use crate::{
-    droplet::transport_types::anti_entropy_digest_internal_response::RpcMstPage,
+    droplet::transport_types::{
+        AntiEntropyDigestInternalResponse, anti_entropy_digest_internal_response::RpcMstPage,
+    },
     error::RpcDecodeError,
 };
+
+// Intermediate format between internal implementation of coordinator::anti_entropy_digest_internal
+// and the wire AntiEntropyDigestInternalResponse
+#[derive(Debug, PartialEq)]
+pub struct AntiEntropyDigest {
+    pub root_hash: Box<[u8]>,
+    pub page_ranges: PageRangeSnapshot<Box<[u8]>>,
+}
+
+impl TryFrom<AntiEntropyDigestInternalResponse> for AntiEntropyDigest {
+    type Error = RpcDecodeError;
+
+    fn try_from(value: AntiEntropyDigestInternalResponse) -> Result<Self, Self::Error> {
+        Ok(Self {
+            root_hash: value.root_hash.into_boxed_slice(),
+            page_ranges: value
+                .pages
+                .into_iter()
+                .flat_map(OwnedPageRange::try_from)
+                .collect(),
+        })
+    }
+}
+
+impl From<AntiEntropyDigest> for AntiEntropyDigestInternalResponse {
+    fn from(value: AntiEntropyDigest) -> Self {
+        Self {
+            root_hash: value.root_hash.into_vec(),
+            pages: value.page_ranges.iter().map(RpcMstPage::from).collect(),
+        }
+    }
+}
 
 impl TryFrom<RpcMstPage> for OwnedPageRange<Box<[u8]>> {
     type Error = RpcDecodeError;
