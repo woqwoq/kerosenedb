@@ -1,5 +1,5 @@
 use merkle_search_tree::{
-    diff::{OwnedPageRange, PageRange, PageRangeSnapshot},
+    diff::{DiffRange, OwnedPageRange, PageRange, PageRangeSnapshot, diff},
     digest::PageDigest,
 };
 
@@ -18,6 +18,26 @@ pub struct AntiEntropyDigest {
     pub page_ranges: PageRangeSnapshot<Box<[u8]>>,
 }
 
+impl AntiEntropyDigest {
+    pub fn new(root_hash: Vec<u8>, page_ranges: Vec<PageRange<Box<[u8]>>>) -> Self {
+        Self {
+            root_hash: root_hash.into_boxed_slice(),
+            page_ranges: page_ranges.into_iter().map(OwnedPageRange::from).collect(),
+        }
+    }
+
+    pub fn diff<'a, 'b: 'a>(
+        &'b self,
+        other: &'a AntiEntropyDigest,
+    ) -> Option<Vec<DiffRange<'a, Box<[u8]>>>> {
+        if self.root_hash == other.root_hash {
+            return None;
+        }
+
+        Some(diff(self.page_ranges.iter(), other.page_ranges.iter()))
+    }
+}
+
 impl TryFrom<AntiEntropyDigestInternalResponse> for AntiEntropyDigest {
     type Error = RpcDecodeError;
 
@@ -27,8 +47,8 @@ impl TryFrom<AntiEntropyDigestInternalResponse> for AntiEntropyDigest {
             page_ranges: value
                 .pages
                 .into_iter()
-                .flat_map(OwnedPageRange::try_from)
-                .collect(),
+                .map(OwnedPageRange::try_from)
+                .collect::<Result<PageRangeSnapshot<_>, RpcDecodeError>>()?,
         })
     }
 }

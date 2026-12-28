@@ -7,7 +7,7 @@ use std::{
 };
 
 use bitcask::KeyValueDatabase;
-use merkle_search_tree::MerkleSearchTree;
+use merkle_search_tree::{MerkleSearchTree, diff::diff};
 use tokio::sync::watch::{Receiver, Sender};
 use tonic::{
     Status,
@@ -17,10 +17,9 @@ use tonic::{
 use crate::{
     cluster::{DropletHandle, SHARD_SUBDIR_FORMAT},
     droplet::{
+        rpc_utils::AntiEntropyDigest,
         topology::{DropletTopology, PeerState},
         transport_types::{
-            AntiEntropyDigestInternalResponse,
-            anti_entropy_digest_internal_response::RpcMstPage,
             droplet_internal_service_server::DropletInternalServiceServer,
             droplet_service_server::DropletServiceServer,
             keys_internal_response::{KeyEntry, key_entry::RpcClusterDataEnvelopeHeader},
@@ -144,7 +143,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
     }
 
     async fn anti_entropy_task(&self, mut rx: Receiver<()>, tx: Sender<()>) {
-        loop {
+        'anti_entropy: loop {
             // TODO: Export this to options jsut like HeartbeatFrequency
             if tokio::time::timeout(Duration::from_secs(5), rx.changed())
                 .await
@@ -170,29 +169,51 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
                 MerkleSearchTree<Box<[u8]>, ClusterDataEnvelopeHeader>,
             > = HashMap::new();
 
-            for (key, header) in my_keys {
-                for droplet_addr in self.topology.get_shards_for_key(&key).unwrap() {
+            for (key, header) in my_keys.iter() {
+                for droplet_addr in self.topology.get_shards_for_key(key).unwrap() {
                     if self.topology.own_address == droplet_addr {
                         continue;
                     }
 
                     trees
                         .entry(droplet_addr)
-                        .and_modify(|tree| tree.upsert(key.clone(), &header))
+                        .and_modify(|tree| tree.upsert(key.clone(), header))
                         .or_default()
-                        .upsert(key.clone(), &header);
+                        .upsert(key.clone(), header);
                 }
             }
 
-            for tree in trees.values() {
-                let range = tree.serialise_page_ranges().unwrap().first().unwrap();
-            }
-
-            // TODO: Challenge Droplets with their relevant items that we contain
-            for (droplet_addr, tree) in trees {
-                // TODO: Add internal RPC to request the merkle tree of the challenged node.
+            // Challenge Droplets with their relevant items that we contain
+            for (droplet_addr, tree) in trees.iter_mut() {
                 // This node acts as a coordinator in this case and is reponsible for solving the
                 // conflict if present.
+
+                if let Some(peer) = self.topology.get_peer(droplet_addr) {
+                    // TODO: Optionally propagate the failure. I would think anti-entropy failure
+                    // shouldn't be critical but for high consisntency might as well be.
+                    if let Ok(other_digest) = peer
+                        .client
+                        .anti_entropy_digest(&self.topology.own_address)
+                        .await
+                    {
+                        // TODO: Remove unwrap
+                        let own_digest = AntiEntropyDigest::new(
+                            tree.root_hash().as_bytes().to_vec(),
+                            tree.serialise_page_ranges().unwrap(),
+                        );
+
+                        let mut delta: Vec<Box<[u8]>> = Vec::new();
+                        if let Some(diff) = own_digest.diff(&other_digest) {
+                            for (key, _) in my_keys.iter() {
+                                for diff_range in diff.iter() {
+                                    if diff_range.start() > key && key <= diff_range.end() {
+                                        delta.push(key.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -496,7 +517,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
     pub fn anti_entropy_digest_internal(
         &self,
         source_addr: String,
-    ) -> Result<AntiEntropyDigestInternalResponse, DropletError> {
+    ) -> Result<AntiEntropyDigest, DropletError> {
         let mut tree = MerkleSearchTree::default();
         let source_addr: SocketAddr = source_addr.parse().map_err(|e| {
             DropletError::RpcDecodeError(RpcDecodeError::InvalidSocketAddressFormat(e))
@@ -524,11 +545,8 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
 
         let pages = tree
             .serialise_page_ranges()
-            .ok_or(DropletError::MerkleTreeNeedsRehash)?
-            .into_iter()
-            .map(RpcMstPage::from)
-            .collect();
+            .ok_or(DropletError::MerkleTreeNeedsRehash)?;
 
-        Ok(AntiEntropyDigestInternalResponse { root_hash, pages })
+        Ok(AntiEntropyDigest::new(root_hash, pages))
     }
 }

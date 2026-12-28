@@ -200,7 +200,9 @@ where
         let inner = request.into_inner();
 
         match self.anti_entropy_digest_internal(inner.source_addr) {
-            Ok(response) => Ok(Response::new(response)),
+            Ok(digest) => Ok(Response::new(AntiEntropyDigestInternalResponse::from(
+                digest,
+            ))),
             Err(e) => Err(Status::internal(format!("{e}"))),
         }
     }
