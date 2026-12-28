@@ -184,11 +184,10 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
             }
 
             // Challenge Droplets with their relevant items that we contain
-            for (droplet_addr, tree) in trees.iter_mut() {
+            for droplet_addr in self.topology.peer_addresses() {
                 // This node acts as a coordinator in this case and is reponsible for solving the
                 // conflict if present.
-
-                if let Some(peer) = self.topology.get_peer(droplet_addr) {
+                if let Some(peer) = self.topology.get_peer(&droplet_addr) {
                     // TODO: Optionally propagate the failure. I would think anti-entropy failure
                     // shouldn't be critical but for high consisntency might as well be.
                     if let Ok(other_digest) = peer
@@ -196,21 +195,15 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
                         .anti_entropy_digest(&self.topology.own_address)
                         .await
                     {
+                        let mut own_tree = trees.remove(&droplet_addr).unwrap_or_default();
                         // TODO: Remove unwrap
                         let own_digest = AntiEntropyDigest::new(
-                            tree.root_hash().as_bytes().to_vec(),
-                            tree.serialise_page_ranges().unwrap(),
+                            own_tree.root_hash().as_bytes().to_vec(),
+                            own_tree.serialise_page_ranges().unwrap(),
                         );
 
-                        let mut delta: Vec<Box<[u8]>> = Vec::new();
                         if let Some(diff) = own_digest.diff(&other_digest) {
-                            for (key, _) in my_keys.iter() {
-                                for diff_range in diff.iter() {
-                                    if diff_range.start() > key && key <= diff_range.end() {
-                                        delta.push(key.clone());
-                                    }
-                                }
-                            }
+                            // TODO: Request the keys that are in the diff ranges from the peer
                         }
                     }
                 }

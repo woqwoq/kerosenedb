@@ -133,6 +133,7 @@ service DropletInternalService {
   rpc ContainsInternal(ContainsInternalRequest) returns (ContainsInternalResponse) {}
   rpc KeysInternal(KeysInternalRequest) returns (KeysInternalResponse) {}
   rpc AntiEntropyDigestInternal(AntiEntropyDigestInternalRequest) returns (AntiEntropyDigestInternalResponse) {}
+  rpc AntiEntropyRangeScanInternal(AntiEntropyRangeScanInternalRequest) returns (AntiEntropyRangeScanInternalRequest) {}
 }
 
 // Get
@@ -198,4 +199,24 @@ message AntiEntropyDigestInternalResponse {
 
   bytes root_hash = 1;
   repeated RpcMstPage pages = 2;
+}
+
+// Anti-Entropy's Range Scan Request
+message AntiEntropyRangeScanInternalRequest {
+  message RpcDiffRange {
+    bytes start = 1;
+    bytes end = 2;
+  }
+
+  string source_addr = 1;
+  repeated RpcDiffRange diff = 2;
+}
+
+message AntiEntropyRangeScanInternalResponse {
+  message KeyValueEntry {
+    bytes key = 1;
+    bytes value = 2;
+  }
+
+  repeated KeyValueEntry kv_pairs = 1;
 }
