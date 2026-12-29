@@ -20,6 +20,8 @@ use crate::{
         rpc_utils::AntiEntropyDigest,
         topology::{DropletTopology, PeerState},
         transport_types::{
+            anti_entropy_range_scan_internal_request::RpcDiffRange,
+            anti_entropy_range_scan_internal_response::KeyValueEntry,
             droplet_internal_service_server::DropletInternalServiceServer,
             droplet_service_server::DropletServiceServer,
             keys_internal_response::{KeyEntry, key_entry::RpcClusterDataEnvelopeHeader},
@@ -541,5 +543,33 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
             .ok_or(DropletError::MerkleTreeNeedsRehash)?;
 
         Ok(AntiEntropyDigest::new(root_hash, pages))
+    }
+
+    pub fn anti_entropy_range_scan_internal(
+        &self,
+        ranges: Vec<RpcDiffRange>,
+    ) -> Result<Vec<KeyValueEntry>, DropletError> {
+        // TODO: Clean up conversions
+        let mut scanned = Vec::new();
+
+        for key in self.db.keys() {
+            let key = key.into_vec();
+            for range in ranges.iter() {
+                if range.start > key && key <= range.end {
+                    if let Some(bytes) = self
+                        .db
+                        .get(&key)
+                        .map_err(|e| DropletError::EngineFailure(Status::internal(e.to_string())))?
+                    {
+                        scanned.push(KeyValueEntry {
+                            key: key.clone(),
+                            value: bytes.into_vec(),
+                        });
+                    };
+                }
+            }
+        }
+
+        Ok(scanned)
     }
 }

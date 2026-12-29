@@ -5,7 +5,9 @@ use merkle_search_tree::{
 
 use crate::{
     droplet::transport_types::{
-        AntiEntropyDigestInternalResponse, anti_entropy_digest_internal_response::RpcMstPage,
+        AntiEntropyDigestInternalResponse, AntiEntropyRangeScanInternalResponse,
+        anti_entropy_digest_internal_response::RpcMstPage,
+        anti_entropy_range_scan_internal_response::KeyValueEntry,
     },
     error::RpcDecodeError,
 };

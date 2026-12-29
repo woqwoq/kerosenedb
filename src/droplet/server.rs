@@ -6,6 +6,7 @@ use crate::{
         coordinator::Droplet,
         transport_types::{
             self, AntiEntropyDigestInternalRequest, AntiEntropyDigestInternalResponse,
+            AntiEntropyRangeScanInternalRequest, AntiEntropyRangeScanInternalResponse,
             ContainsInternalRequest, ContainsInternalResponse, ContainsRequest, ContainsResponse,
             GetInternalRequest, GetInternalResponse, GetRequest, GetResponse, KeysInternalRequest,
             KeysInternalResponse, KeysRequest, KeysResponse, LengthRequest, LengthResponse,
@@ -203,6 +204,20 @@ where
             Ok(digest) => Ok(Response::new(AntiEntropyDigestInternalResponse::from(
                 digest,
             ))),
+            Err(e) => Err(Status::internal(format!("{e}"))),
+        }
+    }
+
+    async fn anti_entropy_range_scan_internal(
+        &self,
+        request: Request<AntiEntropyRangeScanInternalRequest>,
+    ) -> Result<Response<AntiEntropyRangeScanInternalResponse>, Status> {
+        let inner = request.into_inner();
+
+        match self.anti_entropy_range_scan_internal(inner.diff) {
+            Ok(kv_pairs) => Ok(Response::new(AntiEntropyRangeScanInternalResponse {
+                kv_pairs,
+            })),
             Err(e) => Err(Status::internal(format!("{e}"))),
         }
     }
