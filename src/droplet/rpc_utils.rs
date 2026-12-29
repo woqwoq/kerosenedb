@@ -5,9 +5,8 @@ use merkle_search_tree::{
 
 use crate::{
     droplet::transport_types::{
-        AntiEntropyDigestInternalResponse, AntiEntropyRangeScanInternalResponse,
-        anti_entropy_digest_internal_response::RpcMstPage,
-        anti_entropy_range_scan_internal_response::KeyValueEntry,
+        AntiEntropyDigestInternalResponse, anti_entropy_digest_internal_response::RpcMstPage,
+        anti_entropy_range_scan_internal_request::RpcScanRange,
     },
     error::RpcDecodeError,
 };
@@ -88,6 +87,15 @@ impl<'a> From<PageRange<'a, Box<[u8]>>> for RpcMstPage {
             key_start_bound: value.start().to_vec(),
             key_end_bound: value.end().to_vec(),
             hash: value.hash().as_bytes().to_vec(),
+        }
+    }
+}
+
+impl<'a> From<DiffRange<'a, Box<[u8]>>> for RpcScanRange {
+    fn from(value: DiffRange<'a, Box<[u8]>>) -> Self {
+        Self {
+            key_start_bound: value.start().to_vec(),
+            key_end_bound: value.end().to_vec(),
         }
     }
 }

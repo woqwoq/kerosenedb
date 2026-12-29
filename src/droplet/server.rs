@@ -214,7 +214,7 @@ where
     ) -> Result<Response<AntiEntropyRangeScanInternalResponse>, Status> {
         let inner = request.into_inner();
 
-        match self.anti_entropy_range_scan_internal(inner.diff) {
+        match self.anti_entropy_range_scan_internal(inner.scan_range) {
             Ok(kv_pairs) => Ok(Response::new(AntiEntropyRangeScanInternalResponse {
                 kv_pairs,
             })),

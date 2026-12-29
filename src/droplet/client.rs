@@ -14,11 +14,13 @@ use crate::{
         rpc_utils::AntiEntropyDigest,
         topology::{ClusterTopology, ClusterTopologyView},
         transport_types::{
-            AntiEntropyDigestInternalRequest, AntiEntropyDigestInternalResponse,
+            AntiEntropyDigestInternalRequest, AntiEntropyRangeScanInternalRequest,
             ContainsInternalRequest, ContainsRequest, GetInternalRequest, GetRequest,
             KeysInternalRequest, KeysRequest, LengthRequest, OptionsRequest, PeersInternalRequest,
             PingInternalRequest, PingRequest, PutInternalRequest, PutRequest, RemoveRequest,
             TopologyRequest, TopologyResponse,
+            anti_entropy_range_scan_internal_request::RpcScanRange,
+            anti_entropy_range_scan_internal_response::KeyValueEntry,
             droplet_internal_service_client::DropletInternalServiceClient,
             droplet_service_client::DropletServiceClient, keys_internal_response::KeyEntry,
         },
@@ -79,6 +81,16 @@ impl DropletInternalServiceClientWrapper {
     ) -> Request<AntiEntropyDigestInternalRequest> {
         Request::new(AntiEntropyDigestInternalRequest {
             source_addr: source_addr.to_string(),
+        })
+    }
+
+    fn build_anti_entropy_range_scan_internal_request(
+        source_addr: &SocketAddr,
+        scan_range: &[RpcScanRange],
+    ) -> Request<AntiEntropyRangeScanInternalRequest> {
+        Request::new(AntiEntropyRangeScanInternalRequest {
+            source_addr: source_addr.to_string(),
+            scan_range: scan_range.to_vec(),
         })
     }
 
@@ -156,6 +168,21 @@ impl DropletInternalServiceClientWrapper {
                 AntiEntropyDigest::try_from(response.into_inner())
                     .map_err(|e| Status::internal(format!("{e}")))
             })
+    }
+
+    pub async fn anti_entropy_range_scan(
+        &self,
+        source_addr: &SocketAddr,
+        scan_range: &[RpcScanRange],
+    ) -> Result<Vec<KeyValueEntry>, Status> {
+        self.inner
+            .clone()
+            .anti_entropy_range_scan_internal(Self::build_anti_entropy_range_scan_internal_request(
+                source_addr,
+                scan_range,
+            ))
+            .await
+            .map(|response| response.into_inner().kv_pairs)
     }
 }
 

@@ -7,7 +7,7 @@ use std::{
 };
 
 use bitcask::KeyValueDatabase;
-use merkle_search_tree::{MerkleSearchTree, diff::diff};
+use merkle_search_tree::MerkleSearchTree;
 use tokio::sync::watch::{Receiver, Sender};
 use tonic::{
     Status,
@@ -20,7 +20,7 @@ use crate::{
         rpc_utils::AntiEntropyDigest,
         topology::{DropletTopology, PeerState},
         transport_types::{
-            anti_entropy_range_scan_internal_request::RpcDiffRange,
+            anti_entropy_range_scan_internal_request::RpcScanRange,
             anti_entropy_range_scan_internal_response::KeyValueEntry,
             droplet_internal_service_server::DropletInternalServiceServer,
             droplet_service_server::DropletServiceServer,
@@ -155,12 +155,12 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
             }
 
             // Gather all of the keys this Droplet owns
-            let mut my_keys = Vec::new();
+            let mut my_keys: HashMap<Box<[u8]>, ClusterDataEnvelopeHeader> = HashMap::default();
             for key in self.db.keys() {
                 if let Ok(Some(bytes)) = self.db.get(&key)
                     && let Ok(envelope_header) = ClusterDataEnvelopeHeader::decode(&bytes)
                 {
-                    my_keys.push((key, envelope_header));
+                    my_keys.insert(key, envelope_header);
                 }
             }
 
@@ -206,6 +206,32 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
 
                         if let Some(diff) = own_digest.diff(&other_digest) {
                             // TODO: Request the keys that are in the diff ranges from the peer
+                            let range: Vec<RpcScanRange> =
+                                diff.into_iter().map(RpcScanRange::from).collect();
+
+                            if let Ok(scan) = peer
+                                .client
+                                .anti_entropy_range_scan(&self.topology.own_address, &range)
+                                .await
+                            {
+                                for kv_pair in scan {
+                                    if let Some(my_header) =
+                                        my_keys.get(&kv_pair.key.clone().into_boxed_slice())
+                                    {
+                                        let Ok(other_envelope) =
+                                            ClusterDataEnvelope::decode(&kv_pair.value)
+                                        else {
+                                            break 'anti_entropy;
+                                        };
+
+                                        if my_header.timestamp < other_envelope.header.timestamp {
+                                            // Best effort for now
+                                            let _ =
+                                                self.db.put(&kv_pair.key, &other_envelope.encode());
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -547,7 +573,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
 
     pub fn anti_entropy_range_scan_internal(
         &self,
-        ranges: Vec<RpcDiffRange>,
+        ranges: Vec<RpcScanRange>,
     ) -> Result<Vec<KeyValueEntry>, DropletError> {
         // TODO: Clean up conversions
         let mut scanned = Vec::new();
@@ -555,7 +581,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
         for key in self.db.keys() {
             let key = key.into_vec();
             for range in ranges.iter() {
-                if range.start > key && key <= range.end {
+                if range.key_start_bound > key && key <= range.key_end_bound {
                     if let Some(bytes) = self
                         .db
                         .get(&key)

@@ -204,12 +204,12 @@ message AntiEntropyDigestInternalResponse {
 // Anti-Entropy's Range Scan Request
 message AntiEntropyRangeScanInternalRequest {
   message RpcScanRange {
-    bytes start = 1;
-    bytes end = 2;
+    bytes key_start_bound = 1;
+    bytes key_end_bound = 2;
   }
 
   string source_addr = 1;
-  repeated RpcScanRange diff = 2;
+  repeated RpcScanRange scan_range = 2;
 }
 
 message AntiEntropyRangeScanInternalResponse {
