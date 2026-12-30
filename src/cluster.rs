@@ -971,5 +971,83 @@ mod test {
             // TODO: Actually serialize/deserialize node options (somehow)
             // assert_eq!(BitcaskOptions::default(), ret_options.node_options);
         }
+
+        mod anti_entropy {
+            use crate::options::{AntiEntropyFailAction, ClusterAntiEntropy};
+
+            use super::*;
+
+            #[tokio::test]
+            async fn corrects_inconsistencies() {
+                let dir = tempfile::tempdir().unwrap();
+                let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default()
+                    .sharding_factor(3)
+                    .quorum(
+                        ClusterQuorum::default()
+                            .n_replicas(3)
+                            .r_quorum(3)
+                            .w_quorum(3),
+                    )
+                    .anti_entropy(
+                        ClusterAntiEntropy::default()
+                            .frequency(Frequency::EveryDuration(Duration::from_millis(250)))
+                            .fail_action(AntiEntropyFailAction::Ignore),
+                    );
+                let cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
+
+                let mut clients = build_internal_clients_for_droplets(&cluster).await;
+
+                assert!(
+                    cluster
+                        .put(&1u32.to_be_bytes(), &1u32.to_be_bytes())
+                        .await
+                        .is_ok()
+                );
+
+                // Ensure the cluster is consistent
+                for client in clients.iter() {
+                    assert_eq!(
+                        &*ClusterDataEnvelope::decode(
+                            &client.get(&1u32.to_be_bytes()).await.unwrap().unwrap()
+                        )
+                        .unwrap()
+                        .data,
+                        &1u32.to_be_bytes()
+                    );
+                }
+
+                // Add a fresher entry to one of the Droplets
+                let first = clients.remove(0);
+                assert!(
+                    first
+                        .put(
+                            &1u32.to_be_bytes(),
+                            &ClusterDataEnvelope::new(&2u32.to_be_bytes()).encode()
+                        )
+                        .await
+                        .is_ok()
+                );
+
+                // Anti-Entropy process within every Droplet should challenge every other node and
+                // pull the latest entries.
+
+                // Ensure we wait out the anti-entropy time (allow 2 cycles and 2x that to ensure
+                // it's done)
+                let _ = tokio::time::sleep(Duration::from_millis(250 * 2 * 4)).await;
+
+                // By now the cluster should be consistent, so we check that every node has the
+                // latest entry
+                for client in clients.iter() {
+                    assert_eq!(
+                        &*ClusterDataEnvelope::decode(
+                            &client.get(&1u32.to_be_bytes()).await.unwrap().unwrap()
+                        )
+                        .unwrap()
+                        .data,
+                        &2u32.to_be_bytes()
+                    );
+                }
+            }
+        }
     }
 }

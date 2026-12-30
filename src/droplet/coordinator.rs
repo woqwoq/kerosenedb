@@ -104,7 +104,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
     async fn heartbeat_task(&self, mut rx: Receiver<()>, tx: Sender<()>) {
         'heartbeat: loop {
             if tokio::time::timeout(
-                Duration::from(self.options.heartbeat.frequency.clone()),
+                self.options.heartbeat.frequency.clone().into(),
                 rx.changed(),
             )
             .await
@@ -146,10 +146,12 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
 
     async fn anti_entropy_task(&self, mut rx: Receiver<()>, tx: Sender<()>) {
         'anti_entropy: loop {
-            // TODO: Export this to options jsut like HeartbeatFrequency
-            if tokio::time::timeout(Duration::from_secs(5), rx.changed())
-                .await
-                .is_ok()
+            if tokio::time::timeout(
+                self.options.anti_entropy.clone().frequency.into(),
+                rx.changed(),
+            )
+            .await
+            .is_ok()
             {
                 break;
             }

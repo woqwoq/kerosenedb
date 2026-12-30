@@ -366,9 +366,11 @@ mod internal {
         droplet::{
             client::{DropletInternalServiceClientWrapper, socket_addr_to_url},
             coordinator::Droplet,
+            topology::{ClusterTopology, DropletTopology},
             transport_types::{
                 ContainsInternalRequest, GetInternalRequest, KeysInternalRequest,
                 PeersInternalRequest, PingInternalRequest, PutInternalRequest,
+                anti_entropy_range_scan_internal_request::RpcScanRange,
             },
         },
         envelope::ClusterDataEnvelope,
@@ -629,5 +631,108 @@ mod internal {
         assert_ne!(digest1.root_hash, digest2.root_hash);
 
         assert_ne!(digest1.page_ranges, digest2.page_ranges);
+    }
+
+    #[tokio::test]
+    async fn anti_entropy_range_scan() {
+        let addr = allocate_free_addr().await;
+        let _droplet = start_droplet_with_peers(&addr, &[]).await;
+        let client = DropletInternalServiceClientWrapper::connect_lazy(&addr).unwrap();
+
+        for i in 0..100u32 {
+            // Write 2 ranges: [0..39] & [69..99]
+            if !(40..70).contains(&i) {
+                assert!(
+                    client
+                        .put(
+                            &i.to_be_bytes(),
+                            &ClusterDataEnvelope::new(&i.to_be_bytes()).encode()
+                        )
+                        .await
+                        .is_ok()
+                );
+            }
+        }
+
+        // Generate range parameter for the RPC
+        let ranges: Vec<RpcScanRange> = vec![
+            RpcScanRange {
+                key_start_bound: 0u32.to_be_bytes().to_vec(),
+                key_end_bound: 39u32.to_be_bytes().to_vec(),
+            },
+            RpcScanRange {
+                key_start_bound: 70u32.to_be_bytes().to_vec(),
+                key_end_bound: 99u32.to_be_bytes().to_vec(),
+            },
+        ];
+
+        // We call the RPC having the node itself as the source to include all keys it stores
+        let kv_pairs = client
+            .anti_entropy_range_scan(&addr, &ranges)
+            .await
+            .unwrap();
+
+        // Ensure the proper amount of entries has been returned
+        assert_eq!(kv_pairs.len(), 40 + 30);
+        for entry in kv_pairs.iter() {
+            assert_eq!(
+                &*ClusterDataEnvelope::decode(&entry.value).unwrap().data,
+                entry.key
+            );
+        }
+
+        // Second Part: We ensure that the Droplet returns only values that are shsared between
+        // itself and the source (Droplet that has requested the scan).
+
+        // Create a topology to emulate a cluster
+        let topology = DropletTopology::new(2, 3, &addr);
+
+        // Add a fake nodes to the topology
+        let other_droplet: SocketAddr = "127.0.0.1:8080".parse().unwrap();
+        topology.add_peer(&other_droplet);
+
+        // More fake nodes to disperse the keyspace
+        topology.add_peer(&"127.0.0.2:8080".parse().unwrap());
+        topology.add_peer(&"127.0.0.3:8080".parse().unwrap());
+        topology.add_peer(&"127.0.0.4:8080".parse().unwrap());
+
+        // Find all keys that are common between our droplet and a fake node
+        let mut expected_common: Vec<Box<[u8]>> = Vec::new();
+        for i in 0..100u32 {
+            if !(40..70).contains(&i)
+                && topology
+                    .get_shards_for_key(&i.to_be_bytes())
+                    .unwrap()
+                    .contains(&other_droplet)
+            {
+                expected_common.push(Box::from(i.to_be_bytes()));
+            }
+        }
+
+        // We will be very lucky if both Droplets share the same exact set of keys
+        assert!(kv_pairs.len() > expected_common.len());
+
+        // Call the RPC having the fake node as the source
+        let mut common_kv_pairs = client
+            .anti_entropy_range_scan(&other_droplet, &ranges)
+            .await
+            .unwrap();
+
+        // Ensure the proper amount of entries has been returned
+        assert_eq!(common_kv_pairs.len(), expected_common.len());
+        for entry in kv_pairs.iter() {
+            assert_eq!(
+                &*ClusterDataEnvelope::decode(&entry.value).unwrap().data,
+                entry.key
+            );
+        }
+
+        expected_common.sort();
+        common_kv_pairs.sort_by_key(|kv| kv.key.clone());
+
+        expected_common
+            .into_iter()
+            .enumerate()
+            .for_each(|(i, k)| assert_eq!(&*k, &common_kv_pairs.get(i).unwrap().key));
     }
 }

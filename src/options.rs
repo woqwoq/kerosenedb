@@ -145,6 +145,11 @@ impl<DB: KeyValueDatabase> ClusterOptions<DB> {
         self
     }
 
+    pub fn anti_entropy(mut self, new: ClusterAntiEntropy) -> Self {
+        self.anti_entropy = new;
+        self
+    }
+
     pub fn node_options(mut self, new: DB::Options) -> Self {
         self.node_options = new;
         self
