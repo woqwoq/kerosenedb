@@ -215,20 +215,23 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
                                 .await
                             {
                                 for kv_pair in scan {
+                                    let Ok(other_envelope) =
+                                        ClusterDataEnvelope::decode(&kv_pair.value)
+                                    else {
+                                        break 'anti_entropy; // TODO: For now
+                                    };
+
                                     if let Some(my_header) =
                                         my_keys.get(&kv_pair.key.clone().into_boxed_slice())
                                     {
-                                        let Ok(other_envelope) =
-                                            ClusterDataEnvelope::decode(&kv_pair.value)
-                                        else {
-                                            break 'anti_entropy;
-                                        };
-
                                         if my_header.timestamp < other_envelope.header.timestamp {
                                             // Best effort for now
                                             let _ =
                                                 self.db.put(&kv_pair.key, &other_envelope.encode());
                                         }
+                                    } else {
+                                        // Best effort for now
+                                        let _ = self.db.put(&kv_pair.key, &other_envelope.encode());
                                     }
                                 }
                             }
@@ -573,15 +576,27 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
 
     pub fn anti_entropy_range_scan_internal(
         &self,
+        source_addr: String,
         ranges: Vec<RpcScanRange>,
     ) -> Result<Vec<KeyValueEntry>, DropletError> {
+        let source_addr: SocketAddr = source_addr.parse().map_err(|e| {
+            DropletError::RpcDecodeError(RpcDecodeError::InvalidSocketAddressFormat(e))
+        })?;
         // TODO: Clean up conversions
         let mut scanned = Vec::new();
 
         for key in self.db.keys() {
+            if !self
+                .topology
+                .get_shards_for_key(&key)?
+                .contains(&source_addr)
+            {
+                continue;
+            }
+
             let key = key.into_vec();
             for range in ranges.iter() {
-                if range.key_start_bound > key && key <= range.key_end_bound {
+                if range.key_start_bound <= key && key <= range.key_end_bound {
                     if let Some(bytes) = self
                         .db
                         .get(&key)

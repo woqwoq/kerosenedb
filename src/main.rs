@@ -3,7 +3,7 @@ use std::{net::SocketAddr, path::PathBuf, time::Duration};
 use bitcask::BitcaskInstance;
 use kerosenedb::{
     droplet::coordinator::Droplet,
-    options::{ClusterHeartbeat, ClusterOptions, HeartbeatFailAction, HeartbeatFrequency},
+    options::{ClusterHeartbeat, ClusterOptions, Frequency, HeartbeatFailAction},
 };
 use tokio::time;
 
@@ -15,7 +15,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let options: ClusterOptions<BitcaskInstance> =
         ClusterOptions::default().sharding_factor(2).heartbeat(
             ClusterHeartbeat::default()
-                .frequency(HeartbeatFrequency::EveryDuration(Duration::from_secs(1)))
+                .frequency(Frequency::EveryDuration(Duration::from_secs(1)))
                 .fail_action(HeartbeatFailAction::Suspect)
                 .startup_grace_pings(3)
                 .max_pings_before_evict(0),

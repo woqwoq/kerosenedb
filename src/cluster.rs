@@ -208,8 +208,7 @@ mod test {
             envelope::{ClusterDataEnvelope, ClusterDataEnvelopeHeader},
             error::{ClusterError, DropletError},
             options::{
-                ClusterHeartbeat, ClusterOptions, ClusterQuorum, HeartbeatFailAction,
-                HeartbeatFrequency,
+                ClusterHeartbeat, ClusterOptions, ClusterQuorum, Frequency, HeartbeatFailAction,
             },
         };
 
@@ -830,9 +829,7 @@ mod test {
             let dir = tempfile::tempdir().unwrap();
             let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default().heartbeat(
                 ClusterHeartbeat::default()
-                    .frequency(HeartbeatFrequency::EveryDuration(Duration::from_millis(
-                        250,
-                    )))
+                    .frequency(Frequency::EveryDuration(Duration::from_millis(250)))
                     .fail_action(HeartbeatFailAction::Failfast),
             );
             let mut cluster = LocalCluster::start(dir.path(), options).unwrap();
@@ -862,9 +859,7 @@ mod test {
             let dir = tempfile::tempdir().unwrap();
             let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default().heartbeat(
                 ClusterHeartbeat::default()
-                    .frequency(HeartbeatFrequency::EveryDuration(Duration::from_millis(
-                        250,
-                    )))
+                    .frequency(Frequency::EveryDuration(Duration::from_millis(250)))
                     .fail_action(HeartbeatFailAction::Ignore),
             );
             let mut cluster = LocalCluster::start(dir.path(), options).unwrap();
@@ -910,7 +905,7 @@ mod test {
                 )
                 .heartbeat(
                     ClusterHeartbeat::default()
-                        .frequency(HeartbeatFrequency::EveryDuration(Duration::from_millis(
+                        .frequency(Frequency::EveryDuration(Duration::from_millis(
                             HB_FREQUENCY_MILLIS,
                         )))
                         .fail_action(HeartbeatFailAction::Suspect)

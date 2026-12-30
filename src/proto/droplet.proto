@@ -2,6 +2,24 @@ syntax = "proto3";
 
 package kerosenedb.droplet;
 
+// Common Messages
+message RpcFrequency {
+  message Never {}
+  message EveryDuration {
+    uint64 nanos = 1;
+  }
+  message RandomMillis {
+    uint64 start = 1;
+    uint64 end = 2;
+  }
+
+  oneof frequency_inner {
+    Never never = 1;
+    EveryDuration every_duration = 2;
+    RandomMillis random_millis = 3;
+  }
+}
+
 // Customer-Facing Service
 service DropletService {
   rpc Get(GetRequest) returns (GetResponse) {}
@@ -88,30 +106,27 @@ message OptionsResponse {
         RPC_HEARTBEAT_FAIL_ACTION_SUSPECT = 2;
       }
 
-      message Never {}
-      message EveryDuration {
-        uint64 nanos = 1;
-      }
-      message RandomMillis {
-        uint64 start = 1;
-        uint64 end = 2;
+      RpcFrequency frequency = 1;
+      RpcHeartbeatFailAction fail_action = 2;
+      uint32 startup_grace_pings = 3;
+      uint32 max_pings_before_evict = 4;
+    }
+
+    message RpcClusterAntiEntropy {
+      enum RpcAntiEntropyFailAction {
+        RPC_ANTI_ENTROPY_FAIL_ACTION_IGNORE = 0;
       }
 
-      oneof rpc_heartbeat_frequency {
-        Never never = 1;
-        EveryDuration every_duration = 2;
-        RandomMillis random_millis = 3;
-      }
-      RpcHeartbeatFailAction fail_action = 4;
-      uint32 startup_grace_pings = 5;
-      uint32 max_pings_before_evict = 6;
+      RpcFrequency frequency = 1;
+      RpcAntiEntropyFailAction fail_action = 2;
     }
 
     uint32 sharding_factor = 1;
     uint32 vnodes_per_shard = 2;
     RpcClusterQuorum quorum = 3;
     RpcClusterHeartbeat heartbeat = 4;
-    map<string, string> node_options = 5;
+    RpcClusterAntiEntropy anti_entropy = 5;
+    map<string, string> node_options = 6;
   }
 
   RpcClusterOptions options = 1;
