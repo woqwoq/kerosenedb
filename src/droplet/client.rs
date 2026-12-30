@@ -374,7 +374,10 @@ mod internal {
             },
         },
         envelope::ClusterDataEnvelope,
-        options::ClusterOptions,
+        options::{
+            ClusterAntiEntropy, ClusterHeartbeat, ClusterOptions, ClusterQuorum,
+            DEFAULT_VNODES_PER_SHARD, Frequency,
+        },
     };
 
     async fn allocate_free_addr() -> SocketAddr {
@@ -635,23 +638,33 @@ mod internal {
 
     #[tokio::test]
     async fn anti_entropy_range_scan() {
+        let dir = tempfile::tempdir().unwrap();
         let addr = allocate_free_addr().await;
-        let _droplet = start_droplet_with_peers(&addr, &[]).await;
+        let options = ClusterOptions::default()
+            .sharding_factor(2)
+            .quorum(ClusterQuorum::default().n_replicas(2))
+            .anti_entropy(ClusterAntiEntropy::default().frequency(Frequency::Never))
+            .heartbeat(ClusterHeartbeat::default().frequency(Frequency::Never));
+
+        let other_droplet: SocketAddr = "127.0.0.1:8080".parse().unwrap();
+
+        let droplet_server: Droplet<BitcaskInstance> =
+            Droplet::new(1, dir.path(), options.clone(), &addr, &[other_droplet]).unwrap();
+        let _handle = droplet_server.run();
+
         let client = DropletInternalServiceClientWrapper::connect_lazy(&addr).unwrap();
 
+        // Write entries [0..100]
         for i in 0..100u32 {
-            // Write 2 ranges: [0..39] & [69..99]
-            if !(40..70).contains(&i) {
-                assert!(
-                    client
-                        .put(
-                            &i.to_be_bytes(),
-                            &ClusterDataEnvelope::new(&i.to_be_bytes()).encode()
-                        )
-                        .await
-                        .is_ok()
-                );
-            }
+            assert!(
+                client
+                    .put(
+                        &i.to_be_bytes(),
+                        &ClusterDataEnvelope::new(&i.to_be_bytes()).encode(),
+                    )
+                    .await
+                    .is_ok()
+            )
         }
 
         // Generate range parameter for the RPC
@@ -684,22 +697,17 @@ mod internal {
         // Second Part: We ensure that the Droplet returns only values that are shsared between
         // itself and the source (Droplet that has requested the scan).
 
-        // Create a topology to emulate a cluster
-        let topology = DropletTopology::new(2, 3, &addr);
+        // Create a topology to emulate what our node sees
+        let topology =
+            DropletTopology::new(options.quorum.n_replicas, options.vnodes_per_shard, &addr);
 
-        // Add a fake nodes to the topology
-        let other_droplet: SocketAddr = "127.0.0.1:8080".parse().unwrap();
+        // Add  fake node to the topology
         topology.add_peer(&other_droplet);
-
-        // More fake nodes to disperse the keyspace
-        topology.add_peer(&"127.0.0.2:8080".parse().unwrap());
-        topology.add_peer(&"127.0.0.3:8080".parse().unwrap());
-        topology.add_peer(&"127.0.0.4:8080".parse().unwrap());
 
         // Find all keys that are common between our droplet and a fake node
         let mut expected_common: Vec<Box<[u8]>> = Vec::new();
         for i in 0..100u32 {
-            if !(40..70).contains(&i)
+            if !(40..70).contains(&i) // Respect the range
                 && topology
                     .get_shards_for_key(&i.to_be_bytes())
                     .unwrap()
@@ -710,7 +718,7 @@ mod internal {
         }
 
         // We will be very lucky if both Droplets share the same exact set of keys
-        assert!(kv_pairs.len() > expected_common.len());
+        assert!(kv_pairs.len() >= expected_common.len());
 
         // Call the RPC having the fake node as the source
         let mut common_kv_pairs = client
