@@ -251,18 +251,20 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
     {
         let addr = self.topology.own_address;
 
-        let (shutdown_tx1, shutdown_rx1) = tokio::sync::watch::channel::<()>(());
-        let shutdown_tx2 = shutdown_tx1.clone();
-        let shutdown_rx2 = shutdown_rx1.clone();
+        let (server_loop_tx, server_loop_rx) = tokio::sync::watch::channel::<()>(());
+        let (heartbeat_tx, heartbeat_rx) = (server_loop_tx.clone(), server_loop_rx.clone());
+        let (anti_entropy_tx, anti_entropy_rx) = (server_loop_tx.clone(), server_loop_rx.clone());
 
         let task = tokio::spawn(async move {
-            let droplet_server = Self::server_loop_task(self.clone(), &addr, shutdown_rx1);
-            let heartbeat = self.heartbeat_task(shutdown_rx2, shutdown_tx2);
-            let _ = tokio::join!(droplet_server, heartbeat);
+            let droplet_server = Self::server_loop_task(self.clone(), &addr, server_loop_rx);
+            let heartbeat = self.heartbeat_task(heartbeat_rx, heartbeat_tx);
+            let anti_entropy = self.anti_entropy_task(anti_entropy_rx, anti_entropy_tx);
+
+            let _ = tokio::join!(droplet_server, heartbeat, anti_entropy);
         });
 
         emit_droplet_start_log(&addr);
-        DropletHandle::new(task, shutdown_tx1)
+        DropletHandle::new(task, server_loop_tx)
     }
 
     pub async fn put_coordinated(
@@ -585,7 +587,7 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
             DropletError::RpcDecodeError(RpcDecodeError::InvalidSocketAddressFormat(e))
         })?;
         // TODO: Clean up conversions
-        let mut scanned = Vec::new();
+        let mut scanned: HashMap<Vec<u8>, KeyValueEntry> = HashMap::default();
 
         for key in self.db.keys() {
             if !self
@@ -603,16 +605,20 @@ impl<DB: KeyValueDatabase> Droplet<DB> {
                         .db
                         .get(&key)
                         .map_err(|e| DropletError::EngineFailure(Status::internal(e.to_string())))?
+                        && !scanned.contains_key(&key)
                     {
-                        scanned.push(KeyValueEntry {
-                            key: key.clone(),
-                            value: bytes.into_vec(),
-                        });
+                        scanned.insert(
+                            key.clone(),
+                            KeyValueEntry {
+                                key: key.clone(),
+                                value: bytes.into_vec(),
+                            },
+                        );
                     };
                 }
             }
         }
 
-        Ok(scanned)
+        Ok(scanned.into_values().collect())
     }
 }
