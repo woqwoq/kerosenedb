@@ -742,5 +742,70 @@ mod internal {
             .into_iter()
             .enumerate()
             .for_each(|(i, k)| assert_eq!(&*k, &common_kv_pairs.get(i).unwrap().key));
+
+        // Third Part: Ensure that the boundaries are respected
+        // Empty range
+        assert_eq!(
+            client
+                .anti_entropy_range_scan(&addr, &[])
+                .await
+                .unwrap()
+                .len(),
+            0
+        );
+
+        // Range Bounds are inclusive
+        assert_eq!(
+            client
+                .anti_entropy_range_scan(
+                    &addr,
+                    &[RpcScanRange {
+                        key_start_bound: 0u32.to_be_bytes().to_vec(),
+                        key_end_bound: 0u32.to_be_bytes().to_vec(),
+                    },]
+                )
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Range Bounds are inclusive
+        assert_eq!(
+            client
+                .anti_entropy_range_scan(
+                    &addr,
+                    &[RpcScanRange {
+                        key_start_bound: 0u32.to_be_bytes().to_vec(),
+                        key_end_bound: 1u32.to_be_bytes().to_vec(),
+                    },]
+                )
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+
+        // No Duplicates allwed
+        assert_eq!(
+            client
+                .anti_entropy_range_scan(
+                    &addr,
+                    &[
+                        RpcScanRange {
+                            key_start_bound: 0u32.to_be_bytes().to_vec(),
+                            key_end_bound: 100u32.to_be_bytes().to_vec(),
+                        },
+                        RpcScanRange {
+                            key_start_bound: 0u32.to_be_bytes().to_vec(),
+                            key_end_bound: 1u32.to_be_bytes().to_vec(),
+                        },
+                    ]
+                )
+                .await
+                .unwrap()
+                .len(),
+            100
+        );
     }
 }
