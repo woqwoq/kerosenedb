@@ -978,7 +978,7 @@ mod test {
             use super::*;
 
             #[tokio::test]
-            async fn corrects_inconsistencies() {
+            async fn corrects_inconsistencies_fresher_data() {
                 let dir = tempfile::tempdir().unwrap();
                 let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default()
                     .sharding_factor(3)
@@ -1033,7 +1033,7 @@ mod test {
 
                 // Ensure we wait out the anti-entropy time (allow 2 cycles and 2x that to ensure
                 // it's done)
-                let _ = tokio::time::sleep(Duration::from_millis(250 * 2 * 4)).await;
+                let _ = tokio::time::sleep(Duration::from_millis(250 * 2 * 2)).await;
 
                 // By now the cluster should be consistent, so we check that every node has the
                 // latest entry
@@ -1048,6 +1048,63 @@ mod test {
                     );
                 }
             }
+
+            #[tokio::test]
+            async fn corrects_inconsistencies_missing_data() {
+                let dir = tempfile::tempdir().unwrap();
+                let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default()
+                    .sharding_factor(3)
+                    .quorum(
+                        ClusterQuorum::default()
+                            .n_replicas(3)
+                            .r_quorum(3)
+                            .w_quorum(3),
+                    )
+                    .anti_entropy(
+                        ClusterAntiEntropy::default()
+                            .frequency(Frequency::EveryDuration(Duration::from_millis(250)))
+                            .fail_action(AntiEntropyFailAction::Ignore),
+                    );
+                let cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
+
+                let mut clients = build_internal_clients_for_droplets(&cluster).await;
+
+                // Add an entry to one of the Droplets
+                let first = clients.remove(0);
+                assert!(
+                    first
+                        .put(
+                            &1u32.to_be_bytes(),
+                            &ClusterDataEnvelope::new(&2u32.to_be_bytes()).encode()
+                        )
+                        .await
+                        .is_ok()
+                );
+
+                // The Anti-Entropy task of every Droplet will eventually challenge the one that has
+                // the entry.
+
+                // Ensure we wait out the anti-entropy time (allow 2 cycles and 2x that to ensure
+                // it's done)
+                let _ = tokio::time::sleep(Duration::from_millis(250 * 2 * 2)).await;
+
+                // By now the Anti-Entropy should have corrected the inconsistencies
+                for client in clients {
+                    assert_eq!(
+                        &*ClusterDataEnvelope::decode(
+                            &client.get(&1u32.to_be_bytes()).await.unwrap().unwrap()
+                        )
+                        .unwrap()
+                        .data,
+                        &2u32.to_be_bytes()
+                    );
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn targets_only_relevant_droplets() {
+            todo!("")
         }
     }
 }
