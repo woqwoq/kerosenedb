@@ -198,7 +198,12 @@ impl LocalCluster {
 mod test {
     mod distributed_cluster {
 
-        use std::{collections::HashSet, error::Error, net::SocketAddr, time::Duration};
+        use std::{
+            collections::{HashMap, HashSet},
+            error::Error,
+            net::SocketAddr,
+            time::Duration,
+        };
 
         use bitcask::{BitcaskInstance, options::BitcaskOptions};
 
@@ -208,20 +213,50 @@ mod test {
             envelope::{ClusterDataEnvelope, ClusterDataEnvelopeHeader},
             error::{ClusterError, DropletError},
             options::{
-                ClusterHeartbeat, ClusterOptions, ClusterQuorum, Frequency, HeartbeatFailAction,
+                AntiEntropyFailAction, ClusterAntiEntropy, ClusterHeartbeat, ClusterOptions,
+                ClusterQuorum, Frequency, HeartbeatFailAction,
             },
         };
 
         async fn build_internal_clients_for_droplets(
             cluster: &LocalCluster,
-        ) -> Vec<DropletInternalServiceClientWrapper> {
-            let mut clients = Vec::new();
+        ) -> HashMap<SocketAddr, DropletInternalServiceClientWrapper> {
+            let mut clients = HashMap::default();
 
             for addr in cluster.handles.keys() {
-                clients.push(DropletInternalServiceClientWrapper::connect_lazy(addr).unwrap());
+                clients.insert(
+                    *addr,
+                    DropletInternalServiceClientWrapper::connect_lazy(addr).unwrap(),
+                );
             }
 
             clients
+        }
+
+        async fn produce_range_snapshot_for_cluster(
+            cluster: &LocalCluster,
+            start: usize,
+            end: usize,
+        ) -> HashMap<SocketAddr, HashSet<ClusterDataEnvelopeHeader>> {
+            let mut snapshot: HashMap<SocketAddr, HashSet<ClusterDataEnvelopeHeader>> =
+                HashMap::default();
+            let clients = build_internal_clients_for_droplets(cluster).await;
+
+            for i in (start as u32)..(end as u32) {
+                for (addr, client) in clients.iter() {
+                    if let Some(bytes) = client.get(&i.to_be_bytes()).await.unwrap() {
+                        snapshot
+                            .entry(*addr)
+                            .and_modify(|s| {
+                                s.insert(ClusterDataEnvelopeHeader::decode(&bytes).unwrap());
+                            })
+                            .or_default()
+                            .insert(ClusterDataEnvelopeHeader::decode(&bytes).unwrap());
+                    }
+                }
+            }
+
+            snapshot
         }
 
         async fn put_assert_ok(cluster: &LocalCluster, start: usize, end: usize) {
@@ -244,7 +279,7 @@ mod test {
             }
         }
 
-        async fn detach_replica_droplets(
+        async fn detach_replica_droplet_handles(
             cluster: &mut LocalCluster,
             key: &[u8],
         ) -> Vec<DropletHandle> {
@@ -264,6 +299,31 @@ mod test {
             }
 
             relevant_droplets
+        }
+
+        // Returns a tuple of (relevant, irrelevant) droplets
+        async fn get_droplets_for_key(
+            cluster: &mut LocalCluster,
+            key: &[u8],
+        ) -> (
+            Vec<DropletInternalServiceClientWrapper>,
+            Vec<DropletInternalServiceClientWrapper>,
+        ) {
+            let mut relevant_droplets = Vec::new();
+            let mut irrelevant_droplets = Vec::new();
+
+            let addrs = cluster.handles.keys().cloned().collect::<Vec<SocketAddr>>();
+
+            for addr in addrs {
+                let client = DropletInternalServiceClientWrapper::connect_lazy(&addr).unwrap();
+                if client.contains(key).await.unwrap() {
+                    relevant_droplets.push(client);
+                } else {
+                    irrelevant_droplets.push(client);
+                }
+            }
+
+            (relevant_droplets, irrelevant_droplets)
         }
 
         fn topology_union_set(topology: &ClusterTopology) -> HashSet<SocketAddr> {
@@ -402,7 +462,7 @@ mod test {
             // Make sure every node succeeds a direct internal read
             for i in 0..100u32 {
                 let mut res = Vec::new();
-                for client in internal_clients.iter() {
+                for client in internal_clients.values() {
                     res.push(client.get(&i.to_be_bytes()).await.unwrap());
                 }
 
@@ -426,7 +486,7 @@ mod test {
 
             // Find all of the shards that house the entry
             let mut relevant_droplets: Vec<DropletInternalServiceClientWrapper> = Vec::new();
-            for client in internal_clients {
+            for client in internal_clients.values() {
                 if client.contains(b"1").await.unwrap() {
                     relevant_droplets.push(client.clone());
                 }
@@ -525,7 +585,7 @@ mod test {
 
                 // The replica nodes nodes that used to contain the value should now have the tombstone envelope only
                 let mut p = 0;
-                for client in internal_clients.iter() {
+                for client in internal_clients.values() {
                     if let Some(bytes) = client.get(&i.to_be_bytes()).await.unwrap() {
                         assert!(ClusterDataEnvelope::decode(&bytes).unwrap().is_tombstone());
                         p += 1;
@@ -707,7 +767,7 @@ mod test {
 
             // Find and detach replica handles/clients for this key
             let mut relevant_droplets =
-                detach_replica_droplets(&mut cluster, &1u32.to_be_bytes()).await;
+                detach_replica_droplet_handles(&mut cluster, &1u32.to_be_bytes()).await;
 
             // Kill 2/3 replicas containing the entry
             relevant_droplets.remove(0).shutdown().await;
@@ -741,7 +801,7 @@ mod test {
 
             // Find and detach replica handles/clients for this key
             let mut relevant_droplets =
-                detach_replica_droplets(&mut cluster, &1u32.to_be_bytes()).await;
+                detach_replica_droplet_handles(&mut cluster, &1u32.to_be_bytes()).await;
 
             // Kill first replica containing the entry
             relevant_droplets.remove(0).shutdown().await;
@@ -802,7 +862,7 @@ mod test {
 
             // Replace remainig 50 values to a tombstone for a single responsible replica
             for i in 50..100u32 {
-                for client in clients.iter() {
+                for client in clients.values() {
                     if let Some(v) = client.get(&i.to_be_bytes()).await.unwrap()
                         && !ClusterDataEnvelopeHeader::decode(&v)
                             .unwrap()
@@ -849,7 +909,7 @@ mod test {
             let _ = tokio::time::sleep(Duration::from_millis(250 * 2)).await;
 
             // Verify every node is not responding to the ping
-            for client in clients {
+            for client in clients.values() {
                 assert!(client.ping().await.is_err());
             }
         }
@@ -924,7 +984,8 @@ mod test {
             );
 
             // Kill one of the replicas
-            let mut replicas = detach_replica_droplets(&mut cluster, &1u32.to_be_bytes()).await;
+            let mut replicas =
+                detach_replica_droplet_handles(&mut cluster, &1u32.to_be_bytes()).await;
             replicas.remove(0).shutdown().await;
 
             // Wait for the Droplet to get evicted by peers:
@@ -973,6 +1034,8 @@ mod test {
         }
 
         mod anti_entropy {
+            use std::collections::HashMap;
+
             use crate::options::{AntiEntropyFailAction, ClusterAntiEntropy};
 
             use super::*;
@@ -995,7 +1058,11 @@ mod test {
                     );
                 let cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
 
-                let mut clients = build_internal_clients_for_droplets(&cluster).await;
+                let mut clients: Vec<DropletInternalServiceClientWrapper> =
+                    build_internal_clients_for_droplets(&cluster)
+                        .await
+                        .into_values()
+                        .collect();
 
                 assert!(
                     cluster
@@ -1067,7 +1134,11 @@ mod test {
                     );
                 let cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
 
-                let mut clients = build_internal_clients_for_droplets(&cluster).await;
+                let mut clients: Vec<DropletInternalServiceClientWrapper> =
+                    build_internal_clients_for_droplets(&cluster)
+                        .await
+                        .into_values()
+                        .collect();
 
                 // Add an entry to one of the Droplets
                 let first = clients.remove(0);
@@ -1100,11 +1171,104 @@ mod test {
                     );
                 }
             }
-        }
 
-        #[tokio::test]
-        async fn targets_only_relevant_droplets() {
-            todo!("")
+            #[tokio::test]
+            async fn targets_only_relevant_droplets() {
+                let dir = tempfile::tempdir().unwrap();
+                let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default()
+                    .quorum(
+                        ClusterQuorum::default()
+                            .n_replicas(3)
+                            .r_quorum(3)
+                            .w_quorum(3),
+                    )
+                    .anti_entropy(
+                        ClusterAntiEntropy::default()
+                            .frequency(Frequency::EveryDuration(Duration::from_millis(250)))
+                            .fail_action(AntiEntropyFailAction::Ignore),
+                    );
+
+                let mut cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
+
+                // Write an entry to the cluster
+                assert!(
+                    cluster
+                        .put(&1u32.to_be_bytes(), &1u32.to_be_bytes())
+                        .await
+                        .is_ok()
+                );
+
+                // Find the droplets that contain the value
+                let (mut relevant_droplets, irrelevant_droplets) =
+                    get_droplets_for_key(&mut cluster, &1u32.to_be_bytes()).await;
+
+                // Add a fresher entry to the first droplet
+                let first = relevant_droplets.remove(0);
+                assert!(
+                    first
+                        .put(
+                            &1u32.to_be_bytes(),
+                            &ClusterDataEnvelope::new(&2u32.to_be_bytes()).encode()
+                        )
+                        .await
+                        .is_ok()
+                );
+
+                // Ensure we wait out the anti-entropy cycle time (allow 2 cycles and 2x that to ensure
+                // it's done)
+                let _ = tokio::time::sleep(Duration::from_millis(250 * 2 * 2)).await;
+
+                // By now the Anti-Entropy should have corrected the inconsistencies
+                for client in relevant_droplets {
+                    assert_eq!(
+                        &*ClusterDataEnvelope::decode(
+                            &client.get(&1u32.to_be_bytes()).await.unwrap().unwrap()
+                        )
+                        .unwrap()
+                        .data,
+                        &2u32.to_be_bytes()
+                    );
+                }
+
+                // Irrelevant Droplets shouldn't have pulled the value that didn't belong to them
+                // before anti-entropy ran.
+                for client in irrelevant_droplets {
+                    assert!(&client.get(&1u32.to_be_bytes()).await.unwrap().is_none());
+                }
+            }
+
+            #[tokio::test]
+            async fn does_not_modify_cluster_state() {
+                let dir = tempfile::tempdir().unwrap();
+                let options: ClusterOptions<BitcaskInstance> = ClusterOptions::default()
+                    .quorum(
+                        ClusterQuorum::default()
+                            .n_replicas(3)
+                            .r_quorum(3)
+                            .w_quorum(3),
+                    )
+                    .anti_entropy(
+                        ClusterAntiEntropy::default()
+                            .frequency(Frequency::EveryDuration(Duration::from_millis(250)))
+                            .fail_action(AntiEntropyFailAction::Ignore),
+                    );
+
+                let cluster = LocalCluster::start(dir.path(), options.clone()).unwrap();
+
+                // Write 100 entries to the cluster
+                put_assert_ok(&cluster, 0, 100).await;
+
+                // Produce a snapshot of every Droplet in a cluster
+                let snapshot = produce_range_snapshot_for_cluster(&cluster, 0, 100).await;
+
+                // Ensure we wait out the anti-entropy cycle time (allow 2 cycles and 4x that to ensure it's done)
+                let _ = tokio::time::sleep(Duration::from_millis(250 * 2 * 4)).await;
+
+                assert_eq!(
+                    snapshot,
+                    produce_range_snapshot_for_cluster(&cluster, 0, 100).await
+                );
+            }
         }
     }
 }

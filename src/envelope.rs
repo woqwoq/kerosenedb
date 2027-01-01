@@ -30,7 +30,7 @@ impl KeyEntry {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClusterDataEnvelopeHeader {
     pub is_tombstone: u8, // 0 - false, 1 - true
     pub timestamp: u64,
